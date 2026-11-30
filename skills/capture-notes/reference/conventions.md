@@ -23,7 +23,7 @@ These rules apply to **every markdown file written into the vault**, by any skil
 - **No stale pointers.** When something is finished, superseded or deleted, remove references to it rather than annotating them ("~~old~~", "update:", "no longer true").
 - **Bold only the load-bearing claim.** If everything is bold, nothing is.
 
-Project workspaces add per-type templates and length budgets on top of these rules: see "Writing style" in [manage-project-workspaces/reference/structure.md](../../manage-project-workspaces/reference/structure.md).
+Project workspaces add per-type templates and length budgets on top of these rules: see [manage-project-workspaces/reference/writing-notes.md](../../manage-project-workspaces/reference/writing-notes.md).
 
 ## Frontmatter fields
 
