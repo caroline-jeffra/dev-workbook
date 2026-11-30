@@ -14,6 +14,17 @@ are minor.
 
 ## [Unreleased]
 
+## [3.15.0] — 2026-11-30
+
+### Added
+
+- **OpenCode 2 adapter** (`adapters/opencode/`), loaded with `"plugins": ["file:///path/to/dev-workbook/adapters/opencode"]` in `opencode.json`. Plain ESM with no dependencies, on OpenCode's V2 plugin API (2.4 or later).
+  - Registers the five skills from the plugin's own folder, so their cross-skill links resolve. A skill already installed another way wins.
+  - Runs `dev-workbook start` on a session's first model request, in the session's directory, and adds its output to every request from a cache. Subagent sessions are skipped.
+  - Runs `dev-workbook end` once a session has been idle for 5 minutes (`idleMinutes` option), when it is deleted or archived, and when OpenCode exits.
+  - Fails open: a missing or failing `dev-workbook` is logged once and never interrupts OpenCode.
+- `tests/run.sh` runs `tests/test-*.mjs` suites with `node --test`, and skips them when `node` is missing.
+
 ## [3.14.0] — 2026-11-27
 
 ### Added
