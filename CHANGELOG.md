@@ -14,9 +14,12 @@ are minor.
 
 ## [Unreleased]
 
+## [3.16.0] — 2026-11-30
+
 ### Changed
 
 - **`closeout.md` is 28% smaller** (14.8K → 10.6K bytes). It is read on nearly every vault write, and measured sessions spent more on it than on any other skill file. What only some writes need now has its own file, read only when it applies: decisions, superseding, closing threads, playbooks, diagrams and removing references (`note-types.md`), a vault that disagrees with the skill (`vault-conflicts.md`), and background-session staging (`background.md`). No rule changed.
+- **A note write reads 6.6K of rules instead of about 17K.** The rules every write needs (current state versus history, writing style and length budgets, the five link forms, the frontmatter you write and the status values) moved from `structure.md` into one file, `writing-notes.md`, which `closeout.md` sends every write to. A new note or a rename also reads the naming and layout sections of `structure.md`, about 14.7K in all. `structure.md` keeps the rest of the contract: layout, naming, why links work and how to repair one, generated fields, closing threads, superseding decisions. No rule changed; `capture-notes` and `condense-vault` point at the new file.
 
 ## [3.15.0] — 2026-11-30
 
