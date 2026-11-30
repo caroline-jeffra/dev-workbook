@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Run every tests/test-*.sh and report a combined result.
+# Run every tests/test-*.sh, test-*.py and test-*.mjs (node --test) and report a combined result.
 #
 # Usage:
 #   tests/run.sh              # run all suites
@@ -14,7 +14,7 @@ cd "$(dirname "$0")/.." || exit 2
 
 filter="${1-}"
 suites=()
-for f in tests/test-*.sh tests/test-*.py; do
+for f in tests/test-*.sh tests/test-*.py tests/test-*.mjs; do
   [ -e "$f" ] || continue
   if [ -n "$filter" ]; then
     case "$f" in *"$filter"*) suites+=("$f") ;; esac
@@ -34,6 +34,8 @@ for f in tests/lib.sh "${suites[@]}"; do
   case "$f" in
     *.py) python3 -c "import ast,sys;ast.parse(open(sys.argv[1]).read())" "$f" \
             || { printf 'syntax error: %s\n' "$f" >&2; rc=2; } ;;
+    *.mjs) ! command -v node >/dev/null 2>&1 || node --check "$f" \
+            || { printf 'syntax error: %s\n' "$f" >&2; rc=2; } ;;
     *)    bash -n "$f" || { printf 'syntax error: %s\n' "$f" >&2; rc=2; } ;;
   esac
 done
@@ -49,6 +51,12 @@ failed=()
 for f in "${suites[@]}"; do
   case "$f" in
     *.py) python3 "$f" || failed+=("$f") ;;
+    *.mjs)
+      if command -v node >/dev/null 2>&1; then
+        node --test "$f" || failed+=("$f")
+      else
+        printf 'note: node not installed, skipping %s\n' "$f"
+      fi ;;
     *)    bash "$f"    || failed+=("$f") ;;
   esac
 done
