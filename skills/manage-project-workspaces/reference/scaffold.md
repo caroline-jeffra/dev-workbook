@@ -1,6 +1,6 @@
 # Creating a workspace or a vault-level file
 
-Applies to a write when a workspace or one of the vault-level files is missing: read this before [closeout.md](closeout.md). In a `background=yes` session every note you create is staged first — see [closeout.md](closeout.md).
+Applies to a write when a workspace or one of the vault-level files is missing: read this before [closeout.md](closeout.md). In a `background=yes` session every note you create is staged first — see [background.md](background.md).
 
 Read the sections of structure.md that scaffolding needs — `## Structured layout` and `## Naming notes` — with `sed -n '/^## <Heading>/,/^## /p' "<skill dir>/reference/structure.md"`, and take the template for each file from the `templates/` folder named below.
 
