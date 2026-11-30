@@ -124,6 +124,17 @@ With the vault an additional directory, reading it needs no approval and editing
 | Codex | `codex plugin marketplace add caroline-jeffra/dev-workbook`, then `codex plugin add dev-workbook@dev-workbook` | Codex asks you to trust each hook before it runs, and again after an update changes one. |
 | Copilot CLI | `copilot plugin marketplace add caroline-jeffra/dev-workbook`, then `copilot plugin install dev-workbook@dev-workbook` | The hooks detect Copilot (`COPILOT_CLI=1`) and print the session context in the shape it reads. |
 
+**OpenCode 2 loads the plugin's adapter** from a clone of this repo. Add it to `~/.config/opencode/opencode.json`, with the path to your clone:
+
+```json
+{ "plugins": ["file:///path/to/dev-workbook/adapters/opencode"] }
+```
+
+- **Skills:** the five skills are registered from the clone, so their links into each other work. A copy you installed in `~/.agents/skills` takes precedence.
+- **Session start:** the vault is pulled on a session's first model request, in the session's own directory, and the session context is added to every request. Subagent sessions are skipped.
+- **Session end:** OpenCode has no session-end event, so the vault is committed and pushed once a session has been idle for 5 minutes, when it is deleted or archived, and when OpenCode exits. A killed terminal skips that, and the next session start commits what was left. To change the delay, use the object form of the entry: `{"package": "file:///…/adapters/opencode", "options": {"idleMinutes": 10}}`.
+- **Requirements:** OpenCode 2.4 or later (earlier versions use a different plugin API) and `python3`. Put `dev-workbook` on your PATH as in the symlink install above, so the skills' own commands find it.
+
 **Any other harness that reads Agent Skills** can use the skills on their own: symlink each `skills/*` folder into `~/.agents/skills` (read by Codex, Copilot CLI, Cursor and OpenCode) and put `dev-workbook` on your PATH, as in the symlink install above. A skill installed alone can't follow its links into the other skills; it reads them with `dev-workbook ref` instead.
 
 The session hooks are Claude Code's `hooks/hooks.json`; a harness that does not run them gets the same behaviour from two commands:
