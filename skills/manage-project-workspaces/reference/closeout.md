@@ -2,14 +2,11 @@
 
 Applies to every write — logging progress, recording a decision or thread, closing out a session. If the workspace or a vault-level file is missing, read [scaffold.md](scaffold.md) first.
 
-Read these sections of structure.md before writing, each with `sed -n '/^## <Heading>/,/^## /p' "<skill dir>/reference/structure.md"` (`<skill dir>` is this skill's base directory) rather than reading the whole file:
+Read [writing-notes.md](writing-notes.md) before writing: current state versus history, writing style and length budgets, links, and the frontmatter you write. Then read only the structure.md sections the write needs, each with `sed -n '/^## <Heading>/,/^## /p' "<skill dir>/reference/structure.md"` (`<skill dir>` is this skill's base directory) rather than reading the whole file:
 
 | Writing | `## <Heading>` to read (a prefix is enough) |
 |---|---|
-| Any note | `Two kinds`, `Writing style` |
 | A new note, or a rename | `Naming`, `Structured layout` (which folder, which type, whether a ticket earns its own note) |
-| A link | `Linking` |
-| Frontmatter or a `status` | `Frontmatter` |
 | Closing a thread | `Closing a thread` |
 | Superseding a decision | `Superseding` |
 
@@ -69,15 +66,14 @@ Golden rule: **never overwrite existing content.** Read the file, then append or
 
 ### Current-state notes are rewritten, not appended
 
-Every note except a log is **current state** (the first structure.md section above says why). When the work changes one, **rewrite it in place so it is true today**: delete finished or wrong lines, do not annotate them ("~~X~~", "update:", "now done"); git holds the history. When you touch a current-state note that already breaks its template, bring it into the template as part of the same edit.
+Every note except a log is **current state** (writing-notes.md says why). When the work changes one, **rewrite it in place so it is true today**: delete finished or wrong lines, do not annotate them ("~~X~~", "update:", "now done"); git holds the history. When you touch a current-state note that already breaks its template, bring it into the template as part of the same edit.
 
 Templates for every type, and the naming table, are in [templates.md](templates.md) and [structure.md](structure.md).
 
 - **Never create** `Decisions.md`, `Open Threads.md`, or a dated section inside the root `ProgressLog.md`. Those are retired flat-layout files; creating them gives one workspace two contradictory sources of truth.
 - **Do not hand-write `project:`, `topics:` or `tags:`.** The `vault-maintain` SessionEnd hook derives and rewrites them, and regenerates `TopicIndex.md` and `TicketsIndex.md`. Write `type`, `status`, the dates and the body. Write `topics:` explicitly only when you know the derived guess would be wrong — a hand-written list is respected.
 - **Never hand-edit `TopicIndex.md` or `TicketsIndex.md`.** They are generated; edits are lost.
-- **Links** — write every `[[wikilink]]` by the `Linking` section of structure.md: the shortest path that names exactly one note.
-- **Prose** — by the `Writing style` section of structure.md, which also holds the per-type length budgets.
+- **Links and prose** — by writing-notes.md: every `[[wikilink]]` is the shortest path that names exactly one note, and each type has a length budget.
 
 ## Maintaining the TasksArchive
 

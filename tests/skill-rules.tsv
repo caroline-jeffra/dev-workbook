@@ -38,7 +38,9 @@ uses the flat layout, which this version no longer supports	SKILL.md
 Do not read it, do not offer to convert it	SKILL.md
 # --- the "read structure.md before writing" line
 The full contract — folders, frontmatter fields	reference/closeout.md	replaced
-Read these sections of structure.md before writing	reference/closeout.md	new
+Read these sections of structure.md before writing	reference/closeout.md	replaced
+Then read only the structure.md sections the write needs	reference/closeout.md	new
+Read [writing-notes.md](writing-notes.md) before writing	reference/closeout.md	new
 Read the sections of structure.md that scaffolding needs	reference/scaffold.md	new
 # --- Step 2 -> scaffold.md
 is no longer created, read	reference/scaffold.md
@@ -96,7 +98,7 @@ Add, reorder, and remove a pointer when its ticket ships or closes	reference/clo
 convert those bullets to pointers	reference/closeout.md	new
 **Next:** <one line — the next planned step>	reference/templates/ticket.md	new
 `## Next up` says *which* tickets and threads are next	reference/templates/overview.md	new
-lives at two levels, each owned by one place	reference/structure.md	new
+lives at two levels, each owned by one place	reference/writing-notes.md	new
 **A decision** — a **new note** in `Decisions/`	reference/note-types.md
 in this layout that file does not exist	reference/note-types.md
 **Superseding a decision** — when the new decision replaces an old one	reference/note-types.md
@@ -121,11 +123,11 @@ explicitly only when you know the derived guess would be wrong	reference/closeou
 **Never hand-edit `TopicIndex.md` or `TicketsIndex.md`.**	reference/closeout.md
 # --- wikilinks, naming and writing style: merged into structure.md at step 3
 Every markdown viewer resolves	reference/structure.md
-**A uniquely-named note → link it bare.**	reference/structure.md
-**A name another workspace also uses → prefix it with the workspace.**	reference/structure.md
-**A per-workspace structural file → always prefix it with the workspace**	reference/structure.md
-**A log day → prefix it with the workspace's `Log/` path	reference/structure.md
-**Inside a table cell → never alias.**	reference/structure.md
+**A uniquely-named note → link it bare.**	reference/writing-notes.md
+**A name another workspace also uses → prefix it with the workspace.**	reference/writing-notes.md
+**A per-workspace structural file → always prefix it with the workspace**	reference/writing-notes.md
+**A log day → prefix it with the workspace's `Log/` path	reference/writing-notes.md
+**Inside a table cell → never alias.**	reference/writing-notes.md
 There is **no same-folder exception.**	reference/structure.md
 **Never disambiguate by rewriting a bare link to a vault-wide search result.**	reference/structure.md
 Cross-link between notes	reference/structure.md
@@ -177,12 +179,12 @@ Vault notes are long prose	SKILL.md
 **Verification** — if you must confirm a write landed	SKILL.md
 # --- vault writing style (closeout at step 2, structure.md at step 3)
 The full rules and per-type length budgets are in	reference/closeout.md	replaced
-setup comes after, if at all	reference/structure.md
-**Bullets and `**Key:** value` pairs over paragraphs	reference/structure.md
-never the story of getting there	reference/structure.md
-link the specific note that owns a fact	reference/structure.md
-Remove references to finished, superseded or deleted things	reference/structure.md
-**One continuous line per block** — no hard line breaks	reference/structure.md	home
+setup comes after, if at all	reference/writing-notes.md
+**Bullets and `**Key:** value` pairs over paragraphs	reference/writing-notes.md
+never the story of getting there	reference/writing-notes.md
+link the specific note that owns a fact	reference/writing-notes.md
+Remove references to finished, superseded or deleted things	reference/writing-notes.md
+**One continuous line per block** — no hard line breaks	reference/writing-notes.md	home
 # --- sync / background
 Act on `sync`. The plugin's hooks pull the vault	SKILL.md
 do not run `git pull`, `git add`, `git commit` or `git push` on the vault	SKILL.md
@@ -231,10 +233,10 @@ Say so, name the root you resolved and where it came from	reference/scaffold.md
 ](templates/vault-config.md)	reference/scaffold.md	pointer
 ](templates/index.md)	reference/scaffold.md	pointer
 ](templates/overview.md)	reference/scaffold.md	pointer
-**Answer first.**	reference/structure.md
-Answer first	reference/structure.md
+**Answer first.**	reference/writing-notes.md
+Answer first	reference/writing-notes.md
 area first, kind last	reference/structure.md	home
-two kinds of note	reference/structure.md	home
+two kinds of note	reference/writing-notes.md	home
 # --- 3.9.0: brief, closeout and the manual fallback
 Run `dev-workbook brief`	reference/read.md	new
 Fall back to reading the files	reference/read.md	new

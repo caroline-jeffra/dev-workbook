@@ -25,7 +25,7 @@ This skill reads `vault`, `vault_ok`, `vault_from` and `background`. `vault` is 
 
 ## Step 1 — Reconcile formats and names (every run, any age)
 
-The format rules are in [manage-project-workspaces/reference/structure.md](../manage-project-workspaces/reference/structure.md) — read "Two kinds of note", "Naming notes" and "Writing style" first, and use [templates.md](../manage-project-workspaces/reference/templates.md), which links one file per type, for the target shape of each.
+The format rules are in [manage-project-workspaces/reference/structure.md](../manage-project-workspaces/reference/structure.md) — read [writing-notes.md](../manage-project-workspaces/reference/writing-notes.md) and "Naming notes" first, and use [templates.md](../manage-project-workspaces/reference/templates.md), which links one file per type, for the target shape of each.
 
 **Start from a clean tree.** In a versioned vault, commit or stash any uncommitted changes before editing anything (see Step 5 for why), so this run's edits land in their own commit.
 
