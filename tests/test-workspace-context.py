@@ -137,7 +137,7 @@ CODE.mkdir()
 alpha = git_repo(CODE / "alpha")
 beta = git_repo(CODE / "beta")
 budgeter = git_repo(CODE / "budgeter")
-home_budgeter = git_repo(CODE / "home-budgeter")
+team_budgeter = git_repo(CODE / "team-budgeter")
 spaced = git_repo(CODE / "my repo")
 
 # ---------------------------------------------------------------------------
@@ -150,7 +150,7 @@ REAL_ROWS = (
     "| _(infra — no repo)_ | [[HomeServer/Overview]] |\n"
     "| (career) | [[Growth/Overview]] |\n"
     "| budgeter | [[Budgeter/Overview]] |\n"
-    "| home-budgeter | [[HomeBudgeter/Overview]] |\n"
+    "| team-budgeter | [[TeamBudgeter/Overview]] |\n"
     "| my repo | [[SpacedRepo/Overview]] |\n"
 )
 NOTES = ("\nNote: `Projects/Old/` is **no longer written to**.\n\n"
@@ -171,19 +171,19 @@ check(r["match"] == "path" and r["workspace"] == "Projects/Beta", "backticked pa
 check(r["structured"] == "no", "a workspace without .vault-config.json is not structured")
 check(run(v, spaced, CODE)["workspace"] == "Projects/SpacedRepo", "a path with a space matches")
 check(run(v, budgeter, CODE)["workspace"] == "Projects/Budgeter", "budgeter matches Budgeter")
-check(run(v, home_budgeter, CODE)["workspace"] == "Projects/HomeBudgeter", "home-budgeter does not collide with budgeter")
+check(run(v, team_budgeter, CODE)["workspace"] == "Projects/TeamBudgeter", "team-budgeter does not collide with budgeter")
 # the same pair where the path stage misses, so the basename comparison itself decides
 bud_root = TMP / "budgeter-root"
 (bud_root / "old" / "budgeter").mkdir(parents=True)
-(bud_root / "old" / "home-budgeter").mkdir(parents=True)
+(bud_root / "old" / "team-budgeter").mkdir(parents=True)
 v_bud = make_vault("budgeter-basename", "| old/budgeter | [[Budgeter/Overview]] |\n"
-                   "| old/home-budgeter | [[HomeBudgeter/Overview]] |\n")
+                   "| old/team-budgeter | [[TeamBudgeter/Overview]] |\n")
 r = run(v_bud, budgeter, bud_root)
 check(r["match"] == "basename" and r["workspace"] == "Projects/Budgeter",
       "basename stage: budgeter matches only Budgeter", str(r))
-r = run(v_bud, home_budgeter, bud_root)
-check(r["match"] == "basename" and r["workspace"] == "Projects/HomeBudgeter",
-      "basename stage: home-budgeter matches only HomeBudgeter", str(r))
+r = run(v_bud, team_budgeter, bud_root)
+check(r["match"] == "basename" and r["workspace"] == "Projects/TeamBudgeter",
+      "basename stage: team-budgeter matches only TeamBudgeter", str(r))
 
 # renamed clone: same repo, different folder name, no row → unmatched
 clone = git_repo(CODE / "alpha-renamed-clone")
@@ -427,8 +427,8 @@ for repo, label in ((alpha, "$( )"), (beta, ".."), (gamma, "backtick")):
     r = run(v_evil, repo, CODE)
     check(r["match"] == "unmatched" and r["workspace"] == "-", f"{label} in a workspace name: unmatched", str(r))
 check("$(" not in run(v_evil, alpha, CODE)["candidates"], "no shell syntax reaches the output")
-v_ok_names = make_vault("ok-names", "| alpha | [[bert.report/Overview]] |\n| beta | [[My Notes_2-x/Overview]] |\n")
-check(run(v_ok_names, alpha, CODE)["workspace"] == "Projects/bert.report", "dots in a name are fine")
+v_ok_names = make_vault("ok-names", "| alpha | [[acme.report/Overview]] |\n| beta | [[My Notes_2-x/Overview]] |\n")
+check(run(v_ok_names, alpha, CODE)["workspace"] == "Projects/acme.report", "dots in a name are fine")
 check(run(v_ok_names, beta, CODE)["workspace"] == "Projects/My Notes_2-x", "spaces, underscores, dashes are fine")
 
 # A run of `[` in a row cost quadratic time in the wikilink pattern, stalling every skill's
