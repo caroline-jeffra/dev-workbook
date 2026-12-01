@@ -198,5 +198,80 @@ r = session([INIT, call(1, "list_workspaces")], env={"DEVWB_VAULT": str(TMP / "n
 check(r[1]["result"]["isError"] and "not available here" in text(r[1]), "no vault: every tool says it is not available here",
       text(r[1]))
 
+# ---------------------------------------------------------------- write tools
+
+section("write_note")
+v = make_vault("write")
+(v / "TasksArchive.md").write_text("# Tasks Archive\n")
+(v / ".dev-workbook.json").write_text('{"unmanaged": ["HouseStyles"]}')
+(v / "HouseStyles").mkdir()
+(v / "Resources" / "Linked.md").symlink_to(TMP / "outside.md")
+note = v / "Projects" / "Alpha" / "Overview.md"
+old = payload(session([INIT, call(1, "read_note", path="Projects/Alpha/Overview.md")], env=vault_env(v))[1])["version"]
+r = session([INIT,
+             call(1, "write_note", path="Resources/Idea.md", content="# Idea\n", version=None),
+             call(2, "write_note", path="Resources/Idea.md", content="# Again\n", version=None),
+             call(3, "write_note", path="Projects/Alpha/Overview.md", content=OVERVIEW.replace("ship the thing", "ship it"), version=old),
+             call(4, "write_note", path="Projects/Alpha/Overview.md", content="# stale\n", version=old),
+             call(5, "write_note", path="Projects/Alpha/topicindex.md", content="x", version=None),
+             call(6, "write_note", path="Projects/Alpha/Log/2026-12-01.md", content="x", version=None),
+             call(7, "write_note", path="Projects/Alpha/ProgressLog.md", content="x", version=None),
+             call(8, "write_note", path="TasksArchive.md", content="x", version=None),
+             call(9, "write_note", path="HouseStyles/Style.md", content="x", version=None),
+             call(10, "write_note", path="Elsewhere/Note.md", content="x", version=None),
+             call(11, "write_note", path="Resources/Linked.md", content="x", version=None),
+             call(12, "write_note", path=".git/config.md", content="x", version=None),
+             call(13, "write_note", path="Resources/Idea.md", content="x"),
+             call(14, "write_note", path="Resources/Idea.md", content=7, version=None),
+             call(15, "write_note", path="Resources/Log/Captain.md", content="# Captain's log\n", version=None)],
+            env=vault_env(v))
+w = payload(r[1])
+check(w["created"] is True and (v / "Resources" / "Idea.md").read_text() == "# Idea\n" and len(w["version"]) == 64,
+      "version null creates a note and returns its new version", str(w))
+check(r[2]["result"]["isError"] and "exists" in text(r[2]) and (v / "Resources" / "Idea.md").read_text() == "# Idea\n",
+      "a create over an existing note is refused")
+check(not r[3]["result"]["isError"] and "ship it" in note.read_text() and payload(r[3])["created"] is False,
+      "a matching version replaces the note", text(r[3]))
+check(r[4]["result"]["isError"] and "changed since" in text(r[4]) and "ship it" in note.read_text(),
+      "a stale version is refused and the note kept", text(r[4]))
+for i, what in ((5, "a generated index, in any case"), (6, "a log note (closeout owns it)"),
+                (7, "ProgressLog.md"), (8, "TasksArchive.md"), (9, "an unmanaged folder"),
+                (10, "a folder the session-end commit doesn't publish"), (11, "a symlink"), (12, ".git"),
+                (13, "a missing version (it must be given, null to create)"), (14, "non-string content")):
+    check(r[i]["result"]["isError"], f"refused: {what}", text(r[i]))
+check(not r[15]["result"]["isError"], "a Log folder outside a workspace is an ordinary folder", text(r[15]))
+check(not (v / "Elsewhere").exists() and not list(v.rglob(".devwb-*")), "a refusal writes nothing, and no temp file is left")
+
+v = make_vault("newer")
+(v / "Projects" / ".dev-workbook-version").write_text("99.0.0\n")
+r = session([INIT, call(1, "write_note", path="Resources/N.md", content="x", version=None)], env=vault_env(v))
+check(r[1]["result"]["isError"] and "99.0.0" in text(r[1]) and not (v / "Resources" / "N.md").exists(),
+      "a vault claimed by a newer plugin refuses writes", text(r[1]))
+v = make_vault("unconsented")
+(v / "Projects" / ".dev-workbook-version").unlink()
+(v / "Projects" / "WorkspaceIndex.md").unlink()
+r = session([INIT, call(1, "write_note", path="Resources/N.md", content="x", version=None)], env=vault_env(v))
+check(r[1]["result"]["isError"] and not (v / "Resources" / "N.md").exists(),
+      "a vault never set up for dev-workbook refuses writes", text(r[1]))
+
+section("closeout")
+v = make_vault("closeout")
+(v / "TasksArchive.md").write_text("# Tasks Archive\n")
+req_ok = {"date": "2026-12-01", "headline": "Built the app server", "did": ["wrote tools"], "archive": "app server built"}
+r = session([INIT, req(None, "notifications/initialized"), req(1, "tools/list"),
+             call(2, "closeout", workspace="Projects/Alpha", request=req_ok),
+             call(3, "closeout", workspace="Projects/Alpha", request={"headline": "no date"})], env=vault_env(v))
+schema = {t["name"]: t for t in r[1]["result"]["tools"]}["closeout"]["inputSchema"]
+props = schema["properties"]["request"]["properties"]
+check({"date", "headline", "did", "decided", "learned", "case_study", "links", "archive", "project"} <= set(props)
+      and schema["properties"]["request"]["required"] == ["date", "headline"],
+      "closeout's schema carries the whole request", str(schema)[:300])
+log = v / "Projects" / "Alpha" / "Log" / "2026-12-01.md"
+check(not r[2]["result"]["isError"] and log.is_file() and "wrote tools" in log.read_text()
+      and "2026-12-01" in (v / "Projects" / "Alpha" / "ProgressLog.md").read_text()
+      and "app server built" in (v / "TasksArchive.md").read_text(),
+      "closeout writes the log, the ProgressLog line and the archive row", text(r[2]))
+check(r[3]["result"]["isError"] and "date" in text(r[3]), "a bad request is refused with the reason", text(r[3]))
+
 print(f"\n{PASS} passed, {len(FAIL)} failed")
 sys.exit(1 if FAIL else 0)
