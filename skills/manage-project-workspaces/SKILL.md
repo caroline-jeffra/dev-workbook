@@ -26,7 +26,7 @@ Decide the intent first, then read only the files its route names.
 
 ## Step 1 — Locate the workspace
 
-**`WorkspaceIndex.md` is the only way to choose a workspace.** Never pick one by browsing `Projects/` or grepping for a term — a trial or archived copy can look more relevant than the live workspace, because it is the one that has been reorganised. The context line already matched the repo against the index; for `moved` and `unmatched` the matching rules ("Paths are machine-relative", "Matching is two-stage", "Never scaffold on a total miss") are in [reference/scaffold.md](reference/scaffold.md). Act on `match`:
+**`WorkspaceIndex.md` is the only way to choose a workspace.** Never pick one by browsing `Projects/` or grepping for a term — a trial or archived copy can look more relevant than the live one. The context line already matched the repo against the index; for `moved` and `unmatched` the matching rules ("Paths are machine-relative", "Matching is two-stage", "Never scaffold on a total miss") are in [reference/scaffold.md](reference/scaffold.md). Act on `match`:
 
 | `match` | Do |
 |---|---|
@@ -41,6 +41,8 @@ Decide the intent first, then read only the files its route names.
 If `index_notes=yes` and `match` is not `path`, read the index's notes first.
 
 **Trial workspace.** If `trial` is not `-`, the repo also appears under the index's `## Trial workspaces`: the **main table's row is authoritative**, so write there. Say in one line that `<trial>` also exists as a trial copy and you are writing to the live workspace, so the user can redirect you. **Never write to both**: two workspaces receiving the same entry is the split-brain the trial section exists to prevent. Write to a trial workspace only when the user names it.
+
+**Topic workspace.** One the user names from the index's `## Topic workspaces` has no repo: pass it as `--workspace`.
 
 ## Step 1b — Confirm the workspace is structured
 
@@ -63,12 +65,12 @@ Act on `sync`. The plugin's hooks pull the vault at session start and commit and
 
 Vault notes are long prose. Echoing their full text into the transcript buries the actual coding work the user is trying to follow, so **never dump a vault file's contents into the conversation** — not even when the user has the agent running verbose.
 
-- **Reading** — prefer targeted Bash extraction over reading whole files: `grep`, `sed -n '1,40p'`, or an `awk` range that pulls just the section you need (the latest `## YYYY-MM-DD` entry, the unchecked `- [ ]` lines, the "current focus" paragraph). Read a whole file only when you genuinely need all of it.
-- **Writing** — append and edit with Bash (`cat >> … <<'DEVWB_EOF'`, `sed -i''`, a small `python3` script) and send any command output to `/dev/null`. A successful write needs no output at all. Quote the heredoc delimiter and pick one the text cannot contain — never a bare `EOF`, which a note can hold on a line of its own, ending the heredoc early and running the rest as commands. A note's name or path goes into a command inside single quotes, never double quotes.
+- **Reading** — prefer targeted Bash extraction over reading whole files: `grep`, `sed -n '1,40p'`, or an `awk` range that pulls just the section you need (the unchecked `- [ ]` lines, the "current focus" paragraph). Read a whole file only when you genuinely need all of it.
+- **Writing** — append and edit with Bash (`cat >> … <<'DEVWB_EOF'`, `sed -i''`, a small `python3` script) and send any command output to `/dev/null`. Quote the heredoc delimiter and pick one the text cannot contain — never a bare `EOF`, which a note can hold on a line of its own, ending the heredoc early and running the rest as commands. A note's name or path goes into a command inside single quotes, never double quotes.
 - **Reporting** — after writing, say what you did in one short line ("logged today's progress and the archive row"), not by quoting or re-printing what was written. Never print a diff of the note.
 - **Verification** — if you must confirm a write landed, check cheaply (`tail -n 3`, a `grep -c`), not by re-reading the file into context.
 
-Reading the vault is unrestricted — read it freely whenever you need context (the read route). The restriction is on *writes*.
+Reading the vault is unrestricted — read it freely whenever you need context. The restriction is on *writes*.
 
 ## Integrations
 

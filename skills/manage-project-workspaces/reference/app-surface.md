@@ -6,7 +6,8 @@ The Claude desktop app reads this through the `guide` tool, called with no argum
 
 | The skill says | In the app |
 |---|---|
-| Run `dev-workbook context` | `list_workspaces`, then use the workspace the user names. If it's unclear, ask: never pick one from folder names |
+| Run `dev-workbook context` | `list_workspaces`, then use the workspace the user names. Each one is `kind: repo` or `kind: topic` (no code repo: chats about a subject or project). If it's unclear, ask: never pick one from folder names |
+| Scaffold a workspace (`scaffold.md`) | For a topic only: `create_workspace`, once the user has confirmed the name and nothing listed fits |
 | A read: `dev-workbook brief` | `workspace_brief` |
 | Read a note (`sed`, `grep`, `cat`, Read) | `read_note` |
 | Write or edit a note (Write, Edit, `cat >>`, `sed -i`) | `read_note`, then `write_note` with the `version` it returned. Use `version: null` only for a new note |
@@ -23,7 +24,7 @@ The Claude desktop app reads this through the `guide` tool, called with no argum
 
 ## What the app can't do
 
-- **Needs a coding agent:** scaffolding a new workspace, ingesting a repo's docs, condensing the vault, summarizing a contribution, and renaming or deleting notes. Say so in one line and suggest a coding-agent session.
+- **Needs a coding agent:** scaffolding a repo workspace, ingesting a repo's docs, condensing the vault, summarizing a contribution, and renaming or deleting notes. Say so in one line and suggest a coding-agent session.
 - **Refusals are rules, not glitches.** A refused write names the rule it broke. Follow it, for example by reading the note again or using `closeout`; never try another path to get around it.
 
 ## Report the sync

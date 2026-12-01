@@ -467,6 +467,19 @@ for i, what in ((7, "a name taken in another case"), (8, "a name a repo workspac
 check(not (v / "Projects" / "homerenovation").exists() or (v / "Projects" / "homerenovation").samefile(ws),
       "a refused create writes nothing")
 check((v / "Projects" / "ConferenceTalk" / "ProgressLog.md").is_file(), "it starts with an empty ProgressLog")
+tmpl = (ROOT / "skills" / "manage-project-workspaces" / "reference" / "templates" / "topic-workspace.md").read_text()
+tmpl_ov = tmpl.split("```markdown\n")[2].split("```")[0]
+
+
+def shape(md: str) -> list[str]:
+    """Headings, bold labels and the Map line's link targets: what the template fixes."""
+    import re
+    return [ln.split(":**")[0] if ln.startswith("**") else re.sub(r"<[^>]+>|[A-Z][A-Za-z]+(?=/)", "W", ln)
+            for ln in md.splitlines() if ln.startswith(("#", "**", "- [[", "type:", "status:"))
+            and not ln.startswith("# ")]
+
+
+check(shape(ov) == shape(tmpl_ov), "the created Overview follows the topic template", f"{shape(ov)}\n{shape(tmpl_ov)}")
 for cmd in ("maintain", "lint"):     # as the session end leaves it: indexes made, then linted
     lint = subprocess.run([PY, str(ROOT / "bin" / "dev-workbook"), cmd, "--vault", str(v)], capture_output=True,
                           text=True, env={**BASE_ENV, **vault_env(v)})
