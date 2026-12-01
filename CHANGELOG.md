@@ -14,6 +14,29 @@ are minor.
 
 ## [Unreleased]
 
+## [3.17.0] — 2026-12-01
+
+### Added
+
+- **Claude desktop app support.** A local MCP server (`app/server.py`, standard library only, Python 3.9 or later) ships as a Claude Desktop extension, `dev-workbook-<version>.mcpb`, built by `scripts/build_mcpb.py` and attached to each release. Desktop chat, Cowork included, can read status, log and close out sessions, and capture notes. Claude Code sessions are unchanged.
+  - **Tools:**
+    - `list_workspaces` lists the index's rows.
+    - `workspace_brief` returns `dev-workbook brief`.
+    - `read_note` returns a note and its version.
+    - `write_note` creates, or replaces only the version that was read.
+    - `closeout` runs `dev-workbook closeout`, then commits and pushes at once and reports whether the push worked.
+    - `guide` serves the skills.
+  - **Rules in every tool:** each tool's description and schema state its rules, because Desktop ignores a server's instructions.
+  - **Write guard:**
+    - writes only `.md` notes in the folders the session-end commit publishes
+    - never logs, ProgressLog, the archive, generated indexes, unmanaged folders, `.git` or symlinks
+    - nothing at all in a vault not set up for dev-workbook, or one claimed by a newer plugin version
+  - **Sync:**
+    - pulls before vault work, and again once the last pull is 10 minutes old
+    - pushes after 5 quiet minutes (`DEVWB_APP_IDLE_MINUTES`) and when Desktop quits
+    - a cross-process lock keeps Desktop's several server processes from syncing at once
+- **`app-surface.md`** in `manage-project-workspaces` maps each of the skills' shell steps onto the app's tools. `guide` opens with it.
+
 ## [3.16.0] — 2026-11-30
 
 ### Changed
