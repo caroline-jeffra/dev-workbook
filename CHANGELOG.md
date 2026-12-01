@@ -35,7 +35,16 @@ are minor.
     - pulls before vault work, and again once the last pull is 10 minutes old
     - pushes after 5 quiet minutes (`DEVWB_APP_IDLE_MINUTES`) and when Desktop quits
     - a cross-process lock keeps Desktop's several server processes from syncing at once
+- **Topic workspaces:** workspaces with no code repo, for a subject or project. Desktop chats are often about one, and the workspace is the only durable record connecting those chats.
+  - **Index:** listed in their own `## Topic workspaces` table in `WorkspaceIndex.md`, which repo matching never reads.
+  - **Layout:** the same as a repo workspace, with an Overview that has `**About:**` instead of a repo path (`templates/topic-workspace.md`).
+  - **In the app:** `list_workspaces` marks each workspace `repo` or `topic`, and `create_workspace` makes a topic workspace after the chat confirms its name.
+  - **For agents:** the skills use a topic workspace when the user names it, passing it as `--workspace`.
 - **`app-surface.md`** in `manage-project-workspaces` maps each of the skills' shell steps onto the app's tools. `guide` opens with it.
+
+### Fixed
+
+- **`dev-workbook brief --workspace` with no `--repo` counts the named workspace's own commits.** It used to count commits in whichever repo it ran from. A topic workspace, or a repo not checked out on this machine, now has no commit facts.
 
 ## [3.16.0] — 2026-11-30
 
