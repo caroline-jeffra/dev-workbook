@@ -150,6 +150,34 @@ The session hooks are Claude Code's `hooks/hooks.json`; a harness that does not 
 
 A harness with no session-end event still works: the next `start` commits what the last session left. Whatever `end` reports is also relayed by the next `start`, since few harnesses show session-end output.
 
+### The Claude desktop app
+
+**Claude Desktop reaches the vault through an extension**, `dev-workbook-<version>.mcpb`, attached to each [release](https://github.com/caroline-jeffra/dev-workbook/releases). Double-click it, or drag it into Claude Desktop. Desktop chat, which now includes what Cowork did, can then:
+
+- **read status:** "what's next on dev-workbook", "where did we leave off"
+- **log progress and close out a session**
+- **capture a note**
+
+The extension is a local server that runs on your computer, using the vault set in `~/.config/dev-workbook/vault` (step 1 above).
+
+| Tool | Does |
+| --- | --- |
+| `list_workspaces` | The workspaces in `WorkspaceIndex.md`. The app has no repo, so you name the project |
+| `workspace_brief` | The same read as `dev-workbook brief` |
+| `read_note`, `write_note` | Read a note, then rewrite it. A write is refused if the note changed after it was read, and it can't touch logs, generated indexes, unmanaged folders, `.git` or anything outside the folders the session-end commit publishes |
+| `closeout` | The same as `dev-workbook closeout`, then a commit and push straight away. It reports whether the push worked |
+| `guide` | The skills' text, opening with how their shell steps map onto these tools |
+
+- **Sync is automatic:**
+  - the vault is pulled before the first vault call, and again once the last pull is 10 minutes old
+  - any other write is pushed after 5 quiet minutes (set `DEVWB_APP_IDLE_MINUTES`), or when Desktop quits
+  - if Desktop is killed first, the next session start on that computer commits what was left
+- **Not in the app:** setting up a new workspace, ingesting a repo's docs, condensing the vault, contribution summaries, and renaming or deleting notes. Use a coding agent for those.
+- **Requirements:** `python3` 3.9 or later on macOS or Linux (macOS's own `/usr/bin/python3` is enough), and a vault already set up by the plugin.
+- **Updates:** the extension does not update itself. Install the new `.mcpb` from each release. An older extension refuses to write to a vault a newer plugin version has claimed.
+
+To build it from a clone: `python3 scripts/build_mcpb.py` writes `dist/dev-workbook-<version>.mcpb`.
+
 ### Getting updates
 
 Claude Code does **not** auto-pull marketplace plugins — the marketplace is cached as a git clone and
