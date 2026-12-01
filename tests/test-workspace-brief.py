@@ -303,6 +303,23 @@ first, _, _ = run(v, plain, "--workspace", "Projects/Alpha", code_root=CODE)
 check(first["last_commit"] == "-" and first["commits_since_log"] == "-" and first["last_log"] == "2026-11-20",
       "outside a git repo the commit facts are -", str(first))
 
+# --workspace with no --repo: the facts come from the named workspace, not the directory it runs in
+first, _, _ = run(v, None, "--workspace", "Projects/Alpha", code_root=CODE)
+check(first["last_commit"] == "2026-11-22" and first["commits_since_log"] == "2",
+      "--workspace alone takes commit facts from the workspace's indexed repo", str(first))
+topic = make_vault("topic", rows="| alpha | [[Alpha/Overview]] |\n\n## Topic workspaces\n\n| Workspace | About |\n|---|---|\n"
+                                 "| [[Kitchen/Overview]] | renovation |\n")
+kws = topic / "Projects" / "Kitchen"
+kws.mkdir()
+(kws / ".vault-config.json").write_text("{}")
+(kws / "Overview.md").write_text(OVERVIEW)
+first, body, _ = run(topic, None, "--workspace", "Projects/Kitchen", code_root=CODE)
+check(first["error"] == "-" and first["last_commit"] == "-" and first["commits_since_log"] == "-"
+      and part(body, "Next up"), "a topic workspace has a brief and no commit facts", str(first))
+gone = make_vault("gone-repo", rows="| not-here | [[Alpha/Overview]] |\n")
+first, _, _ = run(gone, None, "--workspace", "Projects/Alpha", code_root=CODE)
+check(first["last_commit"] == "-", "an indexed repo missing on this machine gives no commit facts", str(first))
+
 # ---------------------------------------------------------------------------
 section("Fencing and error handling")
 # ---------------------------------------------------------------------------

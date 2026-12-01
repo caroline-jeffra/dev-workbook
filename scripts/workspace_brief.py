@@ -164,12 +164,27 @@ def check_workspace(vault: Path, arg: str) -> str:
     return f"Projects/{name}"
 
 
+def indexed_repo(vault: Path, workspace: str, code_root: str) -> str:
+    """The named workspace's repo on this machine, from its index row, or '-': a topic workspace
+    has none, and a repo not checked out here has no commits to count. A brief for a named
+    workspace never takes commit facts from whatever directory it happens to run in."""
+    _rel, text = wc.read_index(vault)
+    for row in wc.parse_index(text)[0]:
+        if row.workspace == workspace:
+            path = wc.resolve_row(row.path, code_root)
+            top = wc.git(path, "rev-parse", "--show-toplevel") if os.path.isdir(path) else None
+            return top or "-"
+    return "-"
+
+
 def locate(out: dict[str, str], vault_arg: str | None, repo_arg: str | None, ws_arg: str | None) -> str | None:
     """Fill `out` from workspace_context.gather; the structured workspace to work in, or None."""
     wc.gather(out, vault_arg, repo_arg)
     if ws_arg is not None:
         workspace = check_workspace(Path(out["vault"]), ws_arg)
         out["workspace"], out["match"] = workspace, "arg"
+        if repo_arg is None:
+            out["repo"] = indexed_repo(Path(out["vault"]), workspace, out.get("code_root", ""))
         return workspace
     if out.get("match") in ("path", "basename") and out.get("structured") == "yes":
         return out["workspace"]
