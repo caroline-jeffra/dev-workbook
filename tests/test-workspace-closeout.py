@@ -70,13 +70,13 @@ Rows are deliberately **terse**: one short clause per project touched that day. 
 ## Nov 2026
 
 ### Month's Projects
-[[Bert/Overview|Bert]], [[Other/Overview|other-thing]]
+[[Beta/Overview|Beta]], [[Other/Overview|other-thing]]
 
 | Date | Tasks |
 | ---- | ----- |
-| 22   | story-scraper investigation {MARKER} |
-| 20   | Bert thing |
-| 3    | **Bert milestone** |
+| 22   | news-reader investigation {MARKER} |
+| 20   | Beta thing |
+| 3    | **Beta milestone** |
 
 ## Oct 2026
 
@@ -92,7 +92,7 @@ Rows are deliberately **terse**: one short clause per project touched that day. 
 ## Sep 2026
 
 ### Month's Projects
-[[Bert/Overview|Bert]]
+[[Beta/Overview|Beta]]
 
 | Date | Tasks |
 | ---- | ----- |
@@ -277,15 +277,15 @@ check("not in day order" in r.stderr, "and a warning on stderr", r.stderr)
 
 v = vault("arch-extend")
 r = run(v, pay(date="2026-11-20", archive="Alpha reviewed"))
-check("| 20   | Bert thing, Alpha reviewed |" in text(v, "TasksArchive.md") and "row=extended" in r.stdout, "an existing row is extended, not duplicated", r.stdout)
+check("| 20   | Beta thing, Alpha reviewed |" in text(v, "TasksArchive.md") and "row=extended" in r.stdout, "an existing row is extended, not duplicated", r.stdout)
 r = run(v, pay(date="2026-11-20", archive="alpha REVIEWED"))
 check("row=unchanged" in r.stdout and text(v, "TasksArchive.md").count("Alpha reviewed") == 1, "an existing clause is not added twice (case-folded)")
-r = run(vault("arch-extend-bold"), pay(date="2026-11-03", archive="bert milestone"))
+r = run(vault("arch-extend-bold"), pay(date="2026-11-03", archive="beta milestone"))
 check("row=unchanged" in r.stdout, "a clause differing from a bold one only in bold is a duplicate", r.stdout)
 
 v = vault("arch-whole")
-r = run(v, pay(date="2026-11-20", archive="Bert"))
-check("| 20   | Bert thing, Bert |" in text(v, "TasksArchive.md") and "row=extended" in r.stdout,
+r = run(v, pay(date="2026-11-20", archive="Beta"))
+check("| 20   | Beta thing, Beta |" in text(v, "TasksArchive.md") and "row=extended" in r.stdout,
       "a clause that is only a substring of the row's clause is added", r.stdout)
 v = vault("arch-okt", archive=ARCHIVE.replace("## Oct 2026", "## Okt 2026"))
 r = run(v, pay(date="2026-08-10", archive="Alpha august"))
@@ -302,7 +302,7 @@ check(got.startswith("\ufeff# 2026\n") and got.count("# 2026") == 1 and "| 23   
 v = vault("arch-link")
 run(v, pay(date="2026-11-21", archive="Alpha link"))
 nov = text(v, "TasksArchive.md").split("## Nov 2026")[1].split("## Oct 2026")[0]
-check("[[Bert/Overview|Bert]], [[Other/Overview|other-thing]], [[Alpha/Overview|alpha-kebab]]" in nov and nov.count("Alpha/Overview") == 1,
+check("[[Beta/Overview|Beta]], [[Other/Overview|other-thing]], [[Alpha/Overview|alpha-kebab]]" in nov and nov.count("Alpha/Overview") == 1,
       "the alias from an earlier month is reused, the link appended once", nov[:200])
 run(v, pay(date="2026-11-21", archive="Alpha link two"))
 check(text(v, "TasksArchive.md").split("## Nov 2026")[1].split("## Oct 2026")[0].count("Alpha/Overview") == 1,
