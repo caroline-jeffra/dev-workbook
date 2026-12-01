@@ -263,6 +263,25 @@ r = run(legacy, alpha, CODE)
 check(r["index"] == "Projects/_index.md" and r["match"] == "path", "legacy _index.md is read", str(r))
 check(run(make_vault("nonotes", "| alpha | [[Alpha/Overview]] |\n"), alpha, CODE)["index_notes"] == "no",
       "no prose after the table: index_notes=no")
+TOPICS = ("\n## Topic workspaces\n\n| Workspace | About |\n|---|---|\n"
+          "| [[Kitchen/Overview]] | Kitchen renovation |\n| [[Alpha2/Overview]] | alpha-adjacent talk prep |\n")
+topical = make_vault("topical", "| alpha | [[Alpha/Overview]] |\n", tail=TOPICS, structured=("Alpha", "Kitchen"))
+r = run(topical, alpha, CODE)
+check(r["match"] == "path" and r["workspace"] == "Projects/Alpha" and r["index_notes"] == "no",
+      "a topic section leaves repo matching and index_notes alone", str(r))
+kitchen = git_repo(CODE / "kitchen")
+r = run(topical, kitchen, CODE)
+check(r["workspace"] == "-" and "Kitchen" not in r["candidates"], "a topic workspace is never matched, even by basename", str(r))
+check(run(make_vault("topics-only", "", tail=TOPICS), alpha, CODE)["match"] != "misconfigured",
+      "an index with only topic workspaces is not a misconfigured code root")
+above = make_vault("topics-above", "", tail="")
+(above / "Projects" / "WorkspaceIndex.md").write_text(
+    "# Project Workspaces\n" + TOPICS + "\n## Repos\n\n| Repo path | Workspace |\n|---|---|\n| alpha | [[Alpha/Overview]] |\n")
+check(run(above, alpha, CODE)["match"] == "path", "the repo table is found even below the topic section")
+topics = wc.parse_topics((topical / "Projects" / "WorkspaceIndex.md").read_text())
+check(topics == [("Projects/Kitchen", "Kitchen renovation"), ("Projects/Alpha2", "alpha-adjacent talk prep")],
+      "parse_topics returns each topic workspace and what it is about", str(topics))
+check(wc.parse_topics(INDEX_HEAD + "| alpha | [[Alpha/Overview]] |\n") == [], "no section: no topics")
 hostile = make_vault("hostile", '| alpha | [[A"b c=d/Overview]] |\n| beta | [[B/Overview]] |\n')
 r = run(hostile, alpha, CODE)
 check(r["workspace"] == "-" and r["match"] == "unmatched", "a workspace name with quotes or `=` is not a workspace", str(r))
