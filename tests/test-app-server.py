@@ -123,5 +123,80 @@ check(text(r[2]).startswith("## When to log progress") and "## Step 4" not in te
 check(r[3]["result"]["isError"] and r[4]["result"]["isError"], "guide refuses paths outside skills/ and missing files")
 check("manage-project-workspaces/SKILL.md" in text(r[5]), "guide with no path lists what it can serve", text(r[5])[:300])
 
+# ---------------------------------------------------------------- vaults
+
+OVERVIEW = """---
+type: overview
+status: active
+---
+
+# Alpha
+
+**Current focus:** ship the thing.
+
+## Next up
+
+- ALPHA-1 — [[Alpha1]] in review
+
+## What this is
+
+A test workspace.
+"""
+
+
+def make_vault(name: str) -> Path:
+    v = TMP / name
+    ws = v / "Projects" / "Alpha"
+    (ws / "Log").mkdir(parents=True)
+    (v / "Projects" / ".dev-workbook-version").write_text("3.8.0\n")
+    (v / "Projects" / "WorkspaceIndex.md").write_text(
+        "# Project Workspaces\n\n| Repo path | Workspace |\n|---|---|\n"
+        "| alpha | [[Alpha/Overview]] |\n| `beta/x` | [[Projects/Beta/Overview\\|Beta]] |\n"
+        "| _(none yet)_ | [[Gamma/Overview]] |\n")
+    (ws / ".vault-config.json").write_text("{}")
+    (ws / "Overview.md").write_text(OVERVIEW)
+    (ws / "ProgressLog.md").write_text("# Progress log\n\n- **[[Alpha/Log/2026-11-20|2026-11-20]]** — newest\n")
+    (ws / "Log" / "2026-11-20.md").write_text("---\ntype: log\ndate: 2026-11-20\n---\n\n# 2026-11-20\n\n- **Did:** newest work\n")
+    (v / "Resources").mkdir()
+    (v / "Resources" / "Note.md").write_text("# Note\n\nbody\n")
+    return v
+
+
+def vault_env(v: Path) -> dict:
+    return {"DEVWB_VAULT": str(v)}
+
+
+# ---------------------------------------------------------------- read tools
+
+section("read tools")
+v = make_vault("read")
+(v / "secret.txt").write_text("x")
+(v / "Resources" / "Link.md").symlink_to(v / "Resources" / "Note.md")
+(TMP / "outside.md").write_text("outside")
+r = session([INIT, call(1, "list_workspaces"), call(2, "workspace_brief", workspace="Projects/Alpha"),
+             call(3, "read_note", path="Resources/Note.md"), call(4, "read_note", path="Resources/Note.md"),
+             call(5, "read_note", path="Resources/Link.md"), call(6, "read_note", path="../outside.md"),
+             call(7, "read_note", path="secret.txt"), call(8, "read_note", path="/etc/hosts.md"),
+             call(9, "workspace_brief", workspace="Projects/Nope"), call(10, "read_note", path="Resources/Gone.md")],
+            env=vault_env(v))
+ws = payload(r[1])
+rows = {w["workspace"]: w for w in ws["workspaces"]}
+check(set(rows) == {"Projects/Alpha", "Projects/Beta"}, "list_workspaces lists the index rows, not placeholders", str(ws))
+check(rows["Projects/Alpha"]["repo"] == "alpha" and rows["Projects/Alpha"]["status"] == "active"
+      and rows["Projects/Beta"]["status"] is None, "each row has its repo path and the Overview's status", str(rows))
+check(ws["server_version"] and ws["vault"] == str(v), "it reports the server version and the vault")
+brief = text(r[2])
+check("ship the thing" in brief and "ALPHA-1" in brief and "newest work" in brief,
+      "workspace_brief returns the brief: focus, Next up, latest log", brief[:400])
+n = payload(r[3])
+check(n["text"] == "# Note\n\nbody\n" and len(n["version"]) == 64 and n["version"] == payload(r[4])["version"],
+      "read_note returns the text and a stable version", str(n))
+check(all(r[i]["result"]["isError"] for i in (5, 6, 7, 8)),
+      "read_note refuses a symlink, an escaping path, a non-.md file and an absolute path")
+check(r[9]["result"]["isError"] and r[10]["result"]["isError"], "a missing workspace or note is a tool error")
+r = session([INIT, call(1, "list_workspaces")], env={"DEVWB_VAULT": str(TMP / "no-such-vault")})
+check(r[1]["result"]["isError"] and "not available here" in text(r[1]), "no vault: every tool says it is not available here",
+      text(r[1]))
+
 print(f"\n{PASS} passed, {len(FAIL)} failed")
 sys.exit(1 if FAIL else 0)
