@@ -419,6 +419,62 @@ r1 = c.ask(call(1, "read_note", path="Resources/Note.md"))
 check(not r1["result"]["isError"], "a missing CLI never blocks a read", str(r1))
 check(c.close() == 0, "nor crashes the server")
 
+section("topic workspaces")
+v = make_vault("topics")
+(v / "TasksArchive.md").write_text("# Tasks Archive\n")
+idx = v / "Projects" / "WorkspaceIndex.md"
+r = session([INIT,
+             call(1, "create_workspace", name="HomeRenovation", about="Kitchen and bathroom work"),
+             call(2, "list_workspaces"),
+             call(3, "workspace_brief", workspace="Projects/HomeRenovation"),
+             call(4, "write_note", path="Projects/HomeRenovation/Notes/Tiles.md", content="# Tiles\n", version=None),
+             call(5, "closeout", workspace="Projects/HomeRenovation",
+                  request={"date": "2026-12-01", "headline": "picked tiles", "archive": "tiles picked"}),
+             call(6, "create_workspace", name="ConferenceTalk", about="Talk prep for 2027"),
+             call(7, "create_workspace", name="homerenovation", about="again"),
+             call(8, "create_workspace", name="Alpha", about="clashes with a repo workspace"),
+             call(9, "create_workspace", name="home renovation", about="spaces"),
+             call(10, "create_workspace", name="../Escape", about="escape"),
+             call(11, "create_workspace", name="Pipes", about="a | b"),
+             call(12, "create_workspace", name="Lines", about="one\ntwo"),
+             call(13, "create_workspace", name="NoAbout")], env=vault_env(v))
+ws = v / "Projects" / "HomeRenovation"
+c1 = payload(r[1])
+check(not r[1]["result"]["isError"] and c1["workspace"] == "Projects/HomeRenovation" and (ws / ".vault-config.json").is_file()
+      and json.loads((ws / ".vault-config.json").read_text())["project"] == "home-renovation",
+      "create_workspace makes a structured workspace", text(r[1]))
+ov = (ws / "Overview.md").read_text()
+check("type: overview" in ov and "**About:** Kitchen and bathroom work" in ov and "## Next up" in ov
+      and "Repo path" not in ov, "its Overview is the topic form: About, no repo path", ov)
+it = idx.read_text()
+check("## Topic workspaces" in it and "| [[HomeRenovation/Overview]] | Kitchen and bathroom work |" in it
+      and it.index("| alpha |") < it.index("## Topic workspaces"), "the index gains the section and the row", it)
+kinds = {w["workspace"]: w for w in payload(r[2])["workspaces"]}
+check(kinds["Projects/Alpha"]["kind"] == "repo" and kinds["Projects/HomeRenovation"]["kind"] == "topic"
+      and kinds["Projects/HomeRenovation"]["about"] == "Kitchen and bathroom work",
+      "list_workspaces marks each workspace repo or topic", str(kinds))
+check(not r[3]["result"]["isError"] and "last_commit=-" in text(r[3]), "a topic workspace has a brief, with no commit facts",
+      text(r[3])[:300])
+check(not r[4]["result"]["isError"], "notes can be written into it", text(r[4]))
+check(not r[5]["result"]["isError"] and (ws / "Log" / "2026-12-01.md").is_file()
+      and "[[HomeRenovation/Overview" in (v / "TasksArchive.md").read_text(), "and it can be closed out", text(r[5]))
+check(not r[6]["result"]["isError"] and idx.read_text().count("## Topic workspaces") == 1
+      and "| [[ConferenceTalk/Overview]] | Talk prep for 2027 |" in idx.read_text(),
+      "a second topic joins the same section", idx.read_text())
+for i, what in ((7, "a name taken in another case"), (8, "a name a repo workspace has"), (9, "a name with spaces"),
+                (10, "a path"), (11, "an about with a pipe"), (12, "an about over two lines"), (13, "no about")):
+    check(r[i]["result"]["isError"], f"create_workspace refuses {what}", text(r[i]))
+check(not (v / "Projects" / "homerenovation").exists() or (v / "Projects" / "homerenovation").samefile(ws),
+      "a refused create writes nothing")
+check((v / "Projects" / "ConferenceTalk" / "ProgressLog.md").is_file(), "it starts with an empty ProgressLog")
+for cmd in ("maintain", "lint"):     # as the session end leaves it: indexes made, then linted
+    lint = subprocess.run([PY, str(ROOT / "bin" / "dev-workbook"), cmd, "--vault", str(v)], capture_output=True,
+                          text=True, env={**BASE_ENV, **vault_env(v)})
+check(lint.returncode == 0 and "ConferenceTalk" not in lint.stdout, "a created workspace, never closed out, passes the vault lint", lint.stdout[:400])
+ctx = subprocess.run([PY, str(ROOT / "bin" / "dev-workbook"), "context", "--vault", str(v), "--repo", str(TMP)],
+                     capture_output=True, text=True, env={**BASE_ENV, **vault_env(v)})
+check("HomeRenovation" not in ctx.stdout, "repo matching never offers a topic workspace", ctx.stdout)
+
 section("closeout pushes at once (real hooks, bare remote)")
 v = make_vault("push")
 (v / "TasksArchive.md").write_text("# Tasks Archive\n")
