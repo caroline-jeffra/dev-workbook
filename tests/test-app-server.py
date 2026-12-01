@@ -247,9 +247,9 @@ v = make_vault("newer")
 r = session([INIT, call(1, "write_note", path="Resources/N.md", content="x", version=None)], env=vault_env(v))
 check(r[1]["result"]["isError"] and "99.0.0" in text(r[1]) and not (v / "Resources" / "N.md").exists(),
       "a vault claimed by a newer plugin refuses writes", text(r[1]))
-v = make_vault("unconsented")
-(v / "Projects" / ".dev-workbook-version").unlink()
-(v / "Projects" / "WorkspaceIndex.md").unlink()
+v = TMP / "unconsented"                     # someone's own notes, never set up for dev-workbook
+(v / "Notes").mkdir(parents=True)
+(v / "Notes" / "Mine.md").write_text("# mine\n")
 r = session([INIT, call(1, "write_note", path="Resources/N.md", content="x", version=None)], env=vault_env(v))
 check(r[1]["result"]["isError"] and not (v / "Resources" / "N.md").exists(),
       "a vault never set up for dev-workbook refuses writes", text(r[1]))
@@ -272,6 +272,170 @@ check(not r[2]["result"]["isError"] and log.is_file() and "wrote tools" in log.r
       and "app server built" in (v / "TasksArchive.md").read_text(),
       "closeout writes the log, the ProgressLog line and the archive row", text(r[2]))
 check(r[3]["result"]["isError"] and "date" in text(r[3]), "a bad request is refused with the reason", text(r[3]))
+
+# ---------------------------------------------------------------- sync
+
+import threading  # noqa: E402
+import time  # noqa: E402
+
+STUB = TMP / "stub-cli"
+STUB.write_text(f"""#!/bin/bash
+# Records start/end (with timestamps) to $STUB_LOG and delegates everything else to the real CLI.
+case "$1" in
+  start|end)
+    printf '%s %s %s begin\\n' "$1" "$$" "$(python3 -c 'import time;print(time.time())')" >> "$STUB_LOG"
+    [ "${{STUB_MODE:-ok}}" = slow ] && sleep 0.5
+    [ "${{STUB_MODE:-ok}}" = fail ] && {{ echo "stub $1 failed" >&2; exit 1; }}
+    printf '%s %s %s done\\n' "$1" "$$" "$(python3 -c 'import time;print(time.time())')" >> "$STUB_LOG"
+    [ "$1" = start ] && echo "pulled the vault"
+    exit 0 ;;
+  *) exec python3 "{ROOT / 'bin' / 'dev-workbook'}" "$@" ;;
+esac
+""")
+STUB.chmod(0o755)
+
+
+class Client:
+    """One live server, driven a message at a time."""
+
+    def __init__(self, env: dict):
+        self.p = subprocess.Popen([PY, str(SERVER)], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                  stderr=subprocess.PIPE, text=True, env={**BASE_ENV, **env})
+        self.ask(INIT)
+
+    def ask(self, msg: dict) -> dict:
+        self.p.stdin.write(json.dumps(msg) + "\n")
+        self.p.stdin.flush()
+        return json.loads(self.p.stdout.readline())
+
+    def close(self, timeout: float = 30) -> int:
+        self.p.stdin.close()
+        return self.p.wait(timeout)
+
+
+def events(log: Path) -> list[tuple[str, str, float, str]]:
+    if not log.exists():
+        return []
+    return [(a, pid, float(t), what) for a, pid, t, what in (l.split() for l in log.read_text().splitlines())]
+
+
+def ends(log: Path) -> int:
+    return sum(1 for a, _p, _t, w in events(log) if a == "end" and w == "done")
+
+
+def starts(log: Path) -> int:
+    return sum(1 for a, _p, _t, w in events(log) if a == "start" and w == "done")
+
+
+def sync_env(name: str, **extra: str) -> tuple[Path, dict]:
+    v = make_vault(name)
+    log = TMP / f"{name}.log"
+    env = {**vault_env(v), "DEVWB_APP_CLI": str(STUB), "STUB_LOG": str(log), "DEVWB_APP_IDLE_MINUTES": "0.01",
+           "DEVWB_APP_PULL_MINUTES": "0.02", **extra}
+    return v, {**env, "_log": str(log)}
+
+
+section("sync")
+v, env = sync_env("sync-start")
+log = Path(env.pop("_log"))
+c = Client(env)
+c.ask(call(1, "guide"))
+check(starts(log) == 0, "guide needs no vault, so it does not pull")
+first = c.ask(call(2, "read_note", path="Resources/Note.md"))
+c.ask(call(3, "read_note", path="Resources/Note.md"))
+check(starts(log) == 1, "the first vault call pulls, once")
+check(any("pulled the vault" in part["text"] for part in first["result"]["content"][1:]),
+      "what the pull printed is relayed with the result", str(first["result"]["content"]))
+time.sleep(1.5)
+c.ask(call(4, "read_note", path="Resources/Note.md"))
+check(starts(log) == 2, "a call after the pull went stale pulls again")
+c.close()
+check(ends(log) == 0, "quitting with nothing written does not run end")
+
+v, env = sync_env("sync-idle", DEVWB_APP_IDLE_MINUTES="0.02")
+log = Path(env.pop("_log"))
+c = Client(env)
+w = c.ask(call(1, "write_note", path="Resources/A.md", content="a\n", version=None))
+check(payload(w)["sync"].startswith("pending"), "a write reports its sync as pending", text(w))
+time.sleep(0.6)
+c.ask(call(2, "read_note", path="Resources/A.md"))          # new work resets the timer
+time.sleep(0.8)
+check(ends(log) == 0, "new work resets the idle timer")
+time.sleep(1.5)
+check(ends(log) == 1, "end runs once the idle period passes")
+c.close()
+check(ends(log) == 1, "and quitting then has nothing left to push")
+
+v, env = sync_env("sync-eof", DEVWB_APP_IDLE_MINUTES="10")
+log = Path(env.pop("_log"))
+c = Client(env)
+c.ask(call(1, "write_note", path="Resources/A.md", content="a\n", version=None))
+rc = c.close()
+check(ends(log) == 1 and rc == 0, "stdin closing (the app quitting) runs the pending end")
+
+v, env = sync_env("sync-term", DEVWB_APP_IDLE_MINUTES="10")
+log = Path(env.pop("_log"))
+c = Client(env)
+c.ask(call(1, "write_note", path="Resources/A.md", content="a\n", version=None))
+c.p.terminate()
+c.p.wait(30)
+check(ends(log) == 1, "SIGTERM runs the pending end")
+
+v, env = sync_env("sync-two", DEVWB_APP_IDLE_MINUTES="10", STUB_MODE="slow")
+log = Path(env.pop("_log"))
+cs = [Client(env), Client(env)]
+for i, c in enumerate(cs):
+    c.ask(call(1, "write_note", path=f"Resources/T{i}.md", content="t\n", version=None))
+threads = [threading.Thread(target=c.close) for c in cs]
+for t in threads:
+    t.start()
+for t in threads:
+    t.join()
+spans: dict[str, list[float]] = {}
+for a, pid, t, what in events(log):
+    if a == "end":
+        spans.setdefault(pid, []).append(t)
+iv = sorted(tuple(s) for s in spans.values())
+check(len(iv) == 2 and all(len(s) == 2 for s in iv) and iv[0][1] <= iv[1][0],
+      "two servers on one vault never run end at the same time", str(iv))
+
+v, env = sync_env("sync-fail", STUB_MODE="fail")
+log = Path(env.pop("_log"))
+c = Client(env)
+r1 = c.ask(call(1, "read_note", path="Resources/Note.md"))
+check(not r1["result"]["isError"] and any("stub start failed" in p["text"] for p in r1["result"]["content"][1:]),
+      "a failing pull is reported, and the tool still works", str(r1["result"]["content"]))
+check(c.close() == 0, "a failing end never crashes the server")
+v, env = sync_env("sync-missing", DEVWB_APP_CLI=str(TMP / "no-such-cli"))
+env.pop("_log")
+c = Client(env)
+r1 = c.ask(call(1, "read_note", path="Resources/Note.md"))
+check(not r1["result"]["isError"], "a missing CLI never blocks a read", str(r1))
+check(c.close() == 0, "nor crashes the server")
+
+section("closeout pushes at once (real hooks, bare remote)")
+v = make_vault("push")
+(v / "TasksArchive.md").write_text("# Tasks Archive\n")
+remote = TMP / "push-remote.git"
+subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(remote)], check=True)
+for cmd in (["init", "-q", "-b", "main"], ["add", "-A"], ["commit", "-qm", "init"],
+            ["remote", "add", "origin", str(remote)], ["push", "-qu", "origin", "main"]):
+    subprocess.run(["git", "-C", str(v), *cmd], check=True, env={**os.environ, **BASE_ENV})
+c = Client({**vault_env(v), "DEVWB_APP_IDLE_MINUTES": "10"})
+r1 = c.ask(call(1, "closeout", workspace="Projects/Alpha",
+                request={"date": "2026-12-01", "headline": "pushed at once", "archive": "push tested"}))
+local = subprocess.run(["git", "-C", str(v), "rev-parse", "HEAD"], capture_output=True, text=True).stdout
+pushed = subprocess.run(["git", "-C", str(remote), "rev-parse", "main"], capture_output=True, text=True).stdout
+check(not r1["result"]["isError"] and payload(r1)["sync"] == "pushed" and local == pushed and local,
+      "closeout commits and pushes before it answers, and says so", text(r1))
+c.close()
+
+v2 = make_vault("nogit")
+(v2 / "TasksArchive.md").write_text("# Tasks Archive\n")
+c = Client({**vault_env(v2), "DEVWB_APP_IDLE_MINUTES": "10"})
+r1 = c.ask(call(1, "closeout", workspace="Projects/Alpha", request={"date": "2026-12-01", "headline": "no git"}))
+check(payload(r1)["sync"].startswith("not synced"), "a vault without git says it is not synced", text(r1))
+c.close()
 
 print(f"\n{PASS} passed, {len(FAIL)} failed")
 sys.exit(1 if FAIL else 0)
