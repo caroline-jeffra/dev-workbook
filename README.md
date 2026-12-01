@@ -152,9 +152,9 @@ A harness with no session-end event still works: the next `start` commits what t
 
 ### The Claude desktop app
 
-**Claude Desktop reaches the vault through an extension**, `dev-workbook-<version>.mcpb`, attached to each [release](https://github.com/caroline-jeffra/dev-workbook/releases). Double-click it, or drag it into Claude Desktop. Desktop chat, which now includes what Cowork did, can then:
+**Claude Desktop reaches the vault through an extension**, `dev-workbook-<version>.mcpb`, attached to each [release](https://github.com/caroline-jeffra/dev-workbook/releases). Double-click it, or drag it into Claude Desktop. Desktop chat, which now includes what Cowork did, can then work in any workspace you name, a repo's or a topic's (see [Workspace layout](#workspace-layout)):
 
-- **read status:** "what's next on dev-workbook", "where did we leave off"
+- **read status:** "what's next on dev-workbook", "where did we leave off on the kitchen renovation"
 - **log progress and close out a session**
 - **capture a note**
 
@@ -162,7 +162,8 @@ The extension is a local server that runs on your computer, using the vault set 
 
 | Tool | Does |
 | --- | --- |
-| `list_workspaces` | The workspaces in `WorkspaceIndex.md`. The app has no repo, so you name the project |
+| `list_workspaces` | The workspaces in `WorkspaceIndex.md`, each marked `repo` or `topic`. The app has no repo, so you name the workspace |
+| `create_workspace` | A new topic workspace, after the chat confirms its name with you. Repo workspaces are still created from a coding agent |
 | `workspace_brief` | The same read as `dev-workbook brief` |
 | `read_note`, `write_note` | Read a note, then rewrite it. A write is refused if the note changed after it was read, and it can't touch logs, generated indexes, unmanaged folders, `.git` or anything outside the folders the session-end commit publishes |
 | `closeout` | The same as `dev-workbook closeout`, then a commit and push straight away. It reports whether the push worked |
@@ -172,7 +173,7 @@ The extension is a local server that runs on your computer, using the vault set 
   - the vault is pulled before the first vault call, and again once the last pull is 10 minutes old
   - any other write is pushed after 5 quiet minutes (set `DEVWB_APP_IDLE_MINUTES`), or when Desktop quits
   - if Desktop is killed first, the next session start on that computer commits what was left
-- **Not in the app:** setting up a new workspace, ingesting a repo's docs, condensing the vault, contribution summaries, and renaming or deleting notes. Use a coding agent for those.
+- **Not in the app:** setting up a repo workspace, ingesting a repo's docs, condensing the vault, contribution summaries, and renaming or deleting notes. Use a coding agent for those.
 - **Requirements:** `python3` 3.9 or later on macOS or Linux (macOS's own `/usr/bin/python3` is enough), and a vault already set up by the plugin.
 - **Updates:** the extension does not update itself. Install the new `.mcpb` from each release. An older extension refuses to write to a vault a newer plugin version has claimed.
 
@@ -279,6 +280,8 @@ Each type has a template, a naming pattern and — for the short types — a wor
 ### Workspace layout
 
 A project workspace is **one note per fact**, filed by document type into `Log/`, `Decisions/`, `Threads/`, `Playbooks/`, `Tickets/`, `Research/`, `Notes/` and `Diagrams/`, with an optional `TimeTracking.md`, with `type:`/`status:` frontmatter and generated Topic, Tickets, Decisions and Threads indexes on top. A `.vault-config.json` in the workspace folder marks it as a workspace.
+
+**A workspace doesn't need a code repo.** A topic workspace is for a subject or project you keep coming back to, often from the Claude desktop app, where it's the only record connecting separate chats. It has the same layout, an Overview with `**About:**` instead of a repo path, and a row in the index's own `## Topic workspaces` table, which repo matching never reads. Create one from the app (`create_workspace`) or by asking an agent. Use it by naming it: agents pass it to `brief` and `closeout` as `--workspace`.
 
 The folder skeleton is **fixed** — every workspace uses the same folder names and document types, so the skills can rely on them. What varies per project is the vocabulary in `.vault-config.json`: the `topics` map and the index tuning (`min_hits`, `title_weight`, `root_notes`).
 
