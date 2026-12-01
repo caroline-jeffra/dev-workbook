@@ -6,6 +6,7 @@ One file per note type in [templates/](templates/): read only the type you are w
 | --- | --- |
 | Index note (`Projects/WorkspaceIndex.md`) | [templates/index.md](templates/index.md) |
 | `Overview.md` | [templates/overview.md](templates/overview.md) |
+| A topic workspace's index row and Overview | [templates/topic-workspace.md](templates/topic-workspace.md) |
 | `ProgressLog.md` | [templates/progress-log.md](templates/progress-log.md) |
 | Log (`Log/YYYY-MM-DD.md`) | [templates/log.md](templates/log.md) |
 | Thread | [templates/thread.md](templates/thread.md) |

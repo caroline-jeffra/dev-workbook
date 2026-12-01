@@ -255,3 +255,10 @@ Read this only when `dev-workbook closeout` is unavailable	reference/closeout-ma
 never pick one from folder names	reference/app-surface.md	new
 **Refusals are rules, not glitches.**	reference/app-surface.md	new
 When it isn't `pushed` and isn't pending	reference/app-surface.md	new
+# --- topic workspaces (no code repo)
+**Topic workspace.** One the user names	SKILL.md	new
+**Create one only when the user asks**	reference/scaffold.md	new
+**Never in the repo table:**	reference/scaffold.md	new
+A topic workspace the user named is always passed as `--workspace`	reference/closeout.md	new
+for a topic workspace the user named): it prints	reference/read.md	new
+For a topic only: `create_workspace`	reference/app-surface.md	new

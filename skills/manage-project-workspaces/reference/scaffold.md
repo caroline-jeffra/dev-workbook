@@ -36,6 +36,15 @@ The folder skeleton is **fixed by the contract**, not configured here — every 
 
 **Growing the topic vocabulary.** Add a topic once three or four notes would carry it — earlier and it is noise, later and the index has a gap. Each topic needs specific patterns; one matching a common English word tags half the workspace and makes the index useless. After editing `.vault-config.json`, the next session-end hook run re-derives topics across every note.
 
+## Topic workspaces (no repo)
+
+A **topic workspace** holds ongoing work that has no code repo: a subject or project the user keeps coming back to, often from the Claude desktop app, where it's the only record connecting separate chats.
+
+- **Create one only when the user asks** for a workspace for a named topic, and none in the index fits. Confirm the name first.
+- **Same layout as Step 2**, in `Projects/<Name>/`: folders on first use, `ProgressLog.md`, `.vault-config.json`, and the Overview in its topic form, which has `**About:**` where a repo has its path ([templates/topic-workspace.md](templates/topic-workspace.md)).
+- **Index it in the Topic workspaces section** of `WorkspaceIndex.md` (same template). Add the section if the index has none. **Never in the repo table:** a row with no repo path breaks repo matching.
+- **Using one:** topic rows never match a repo, so they are used only when the user names one. Pass it as `--workspace Projects/<Name>` to `dev-workbook brief` and `dev-workbook closeout`; its brief has no commit facts.
+
 ## The workspace index
 
 ### Paths are machine-relative
