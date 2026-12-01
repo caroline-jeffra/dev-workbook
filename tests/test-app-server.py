@@ -293,7 +293,7 @@ case "$1" in
     [ "${{STUB_MODE:-ok}}" = slow ] && sleep 0.5
     [ "${{STUB_MODE:-ok}}" = fail ] && {{ echo "stub $1 failed" >&2; exit 1; }}
     printf '%s %s %s done\\n' "$1" "$$" "$(python3 -c 'import time;print(time.time())')" >> "$STUB_LOG"
-    [ "$1" = start ] && echo "pulled the vault"
+    [ "$1" = start ] && echo "${{STUB_START:-pulled the vault}}"
     exit 0 ;;
   *) exec python3 "{ROOT / 'bin' / 'dev-workbook'}" "$@" ;;
 esac
@@ -357,6 +357,19 @@ c.ask(call(4, "read_note", path="Resources/Note.md"))
 check(starts(log) == 2, "a call after the pull went stale pulls again")
 c.close()
 check(ends(log) == 0, "quitting with nothing written does not run end")
+
+REMINDER = ("The weekly vault condense run is due (last run: 2026-11-22). Mention this to the user and offer to run "
+            "the condense-vault skill; do not start it unprompted.")
+v, env = sync_env("sync-condense", STUB_START=REMINDER)
+env.pop("_log")
+c = Client(env)
+relayed = " ".join(p["text"] for p in c.ask(call(1, "read_note", path="Resources/Note.md"))["result"]["content"][1:])
+check("condense run is due" in relayed and "run it from a coding agent" in relayed and "offer to run" not in relayed,
+      "the condense reminder tells the app to send the user to a coding agent", relayed)
+hook = (ROOT / "hooks" / "vault-condense-reminder.sh").read_text()
+check(REMINDER.split("Mention this to the user and ")[1] in hook,
+      "the reminder wording the server rewrites is still what the hook prints")
+c.close()
 
 v, env = sync_env("sync-idle", DEVWB_APP_IDLE_MINUTES="0.02")
 log = Path(env.pop("_log"))

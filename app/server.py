@@ -457,6 +457,19 @@ def push_state(v: Path, said: str) -> str:
     return "pushed"
 
 
+# Session-start text written for a coding agent, and what the app should say instead.
+APP_WORDING = (
+    ("offer to run the condense-vault skill; do not start it unprompted.",
+     "tell them to run it from a coding agent (the condense-vault skill): the Claude app can't run it."),
+)
+
+
+def for_app(text: str) -> str:
+    for agent, app in APP_WORDING:
+        text = text.replace(agent, app)
+    return text
+
+
 class Sync:
     """Session hooks for a surface without them: pull before vault work, push after writes.
 
@@ -494,7 +507,7 @@ class Sync:
         ok, said = self.run(v, "start", "--format", "plain")
         self.pulled = time.monotonic()
         if said and (first or not ok):
-            self.notes.append(("Vault sync: " if ok else "Vault pull failed: ") + said)
+            self.notes.append(("Vault sync: " if ok else "Vault pull failed: ") + for_app(said))
 
     def wrote(self, v: Path) -> str:
         self.pending = True
