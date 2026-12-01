@@ -84,6 +84,7 @@ class Row(NamedTuple):
 WIKILINK = re.compile(r"\[\[([^\[\]\n]*)\]\]")    # no `[` inside: a run of `[` stays linear
 SEPARATOR = re.compile(r"^:?-+:?$")
 TRIAL_HEADING = re.compile(r"^##\s+trial workspaces\b", re.I)
+TOPIC_HEADING = re.compile(r"^##\s+topic workspaces\s*$", re.I)
 # A workspace name is one folder under Projects/. Skills splice it into shell commands and paths,
 # so anything beyond word characters, dots, dashes and spaces (or a `..`) is not a workspace.
 SAFE_NAME = re.compile(r"\w[\w. -]*\Z")
@@ -138,10 +139,43 @@ def first_table(lines: list[str], start: int, stop: int) -> tuple[list[Row], int
     return rows, begin, i, unread
 
 
+def topic_span(lines: list[str]) -> tuple[int, int] | None:
+    """[start, end) of the `## Topic workspaces` section: its heading up to the next `## `."""
+    at = next((i for i, l in enumerate(lines) if TOPIC_HEADING.match(l)), None)
+    if at is None:
+        return None
+    end = next((i for i in range(at + 1, len(lines)) if lines[i].startswith("## ")), len(lines))
+    return at, end
+
+
+def parse_topics(text: str) -> list[tuple[str, str]]:
+    """(workspace, about) for each row of the `## Topic workspaces` table: workspaces with no code
+    repo. They are listed for choosing by name and never take part in repo matching."""
+    lines = text.splitlines()
+    span = topic_span(lines)
+    if span is None:
+        return []
+    out = []
+    for line in lines[span[0] + 1:span[1]]:
+        if not line.lstrip().startswith("|"):
+            continue
+        cells = [c.strip() for c in re.split(r"(?<!\\)\|", line.strip().strip("|"))]
+        if all(SEPARATOR.match(c) for c in cells if c):
+            continue
+        ws = workspace_of(cells[0]) if cells else None
+        if ws:
+            out.append((ws, cells[1] if len(cells) > 1 else ""))
+    return out
+
+
 def parse_index(text: str) -> tuple[list[Row], list[Row], bool, bool]:
     """(main rows, trial rows, whether prose follows the main table, whether the index has rows
-    this parser could not read — a row without a usable link, or a table it could not place)."""
+    this parser could not read — a row without a usable link, or a table it could not place).
+    The `## Topic workspaces` section is blanked first: it holds no repo rows."""
     lines = text.splitlines()
+    span = topic_span(lines)
+    if span is not None:
+        lines[span[0]:span[1]] = [""] * (span[1] - span[0])
     start = 0
     if lines and lines[0].strip() == "---":
         for i in range(1, len(lines)):
