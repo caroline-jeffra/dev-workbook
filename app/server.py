@@ -59,9 +59,12 @@ class ToolError(Exception):
 
 
 def cli(*args: str, stdin: str | None = None) -> subprocess.CompletedProcess:
-    """Run the plugin's own CLI with the interpreter running this server."""
+    """Run the plugin's own CLI with the interpreter running this server (DEVWB_APP_CLI, an
+    executable, replaces it: the tests' stub)."""
+    override = os.environ.get("DEVWB_APP_CLI", "").strip()
+    argv = [override] if override else [sys.executable, str(CLI)]
     try:
-        return subprocess.run([sys.executable, str(CLI), *args], input=stdin, capture_output=True,
+        return subprocess.run([*argv, *args], input=stdin, capture_output=True,
                               text=True, timeout=CLI_TIMEOUT, cwd=str(ROOT))
     except subprocess.TimeoutExpired:
         raise ToolError(f"dev-workbook {args[0]} timed out after {CLI_TIMEOUT}s") from None
@@ -285,7 +288,7 @@ def write_note(args: dict) -> dict:
                 raise ToolError(f"'{norm}' has changed since you read it: read_note it again and redo the edit")
         data = content.encode("utf-8")
         vault_spool.write_atomic(target, data)
-    return {"path": norm, "version": version_of(data), "created": current is None}
+    return {"path": norm, "version": version_of(data), "created": current is None, "sync": SYNC.wrote(v)}
 
 
 REQUEST_SCHEMA = {
@@ -318,7 +321,131 @@ def closeout(args: dict) -> str:
         r = cli("closeout", "--vault", str(v), "--workspace", ws, stdin=json.dumps(request))
     if r.returncode != 0:
         raise ToolError(f"closeout wrote nothing: {(r.stderr or r.stdout).strip()}")
-    return r.stdout.strip()
+    # Pushed now, not after the idle wait: a quitting app may not give the server time.
+    return {"written": r.stdout.strip().splitlines(), "sync": SYNC.end_now(v)}
+
+
+# ---------------------------------------------------------------- sync
+
+
+def minutes(name: str, default: float) -> float:
+    try:
+        return max(float(os.environ.get(name, "")), 0.0) * 60
+    except ValueError:
+        return default * 60
+
+
+def git_out(v: Path, *args: str) -> str | None:
+    try:
+        r = subprocess.run(["git", "-C", str(v), *args], capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return r.stdout.strip() if r.returncode == 0 else None
+
+
+def push_state(v: Path, said: str) -> str:
+    """What the vault's git says after an `end`: 'pushed', or why not."""
+    reason = said.strip().splitlines()[0] if said.strip() else ""
+    if workspace_context.sync_mode(v) == "none":
+        return "not synced: the vault is not a git repository"
+    dirty = git_out(v, "status", "--porcelain", "--", *vault_spool.OWNED_DIRS, *vault_spool.OWNED_FILES)
+    if dirty is None or dirty:
+        return f"not pushed: changes are not committed{': ' + reason if reason else ''}"
+    ahead = git_out(v, "rev-list", "--count", "@{u}..HEAD")
+    if ahead is None:
+        return "committed, not pushed: the vault's branch has no remote"
+    if ahead != "0":
+        return f"not pushed: {reason or 'commits are waiting for the next push'}"
+    return "pushed"
+
+
+class Sync:
+    """Session hooks for a surface without them: pull before vault work, push after writes.
+
+    Desktop keeps the server alive for the whole app session, so the pull repeats once it is
+    PULL minutes old; a write schedules `end` after IDLE quiet minutes (any call resets that), and
+    stdin closing or SIGTERM (the app quitting) runs a pending `end`. Everything that touches the
+    vault runs one call at a time (`busy`), and syncs hold the cross-process VaultLock.
+    """
+
+    def __init__(self) -> None:
+        import threading
+        self.busy = threading.RLock()
+        self.pulled: float | None = None
+        self.pending = False
+        self.timer: threading.Timer | None = None
+        self.notes: list[str] = []
+        self.idle = minutes("DEVWB_APP_IDLE_MINUTES", 5)
+        self.stale = minutes("DEVWB_APP_PULL_MINUTES", 10)
+
+    def run(self, v: Path, *args: str) -> tuple[bool, str]:
+        try:
+            with VaultLock(v):
+                r = cli(*args)
+        except ToolError as e:
+            return False, str(e)
+        return r.returncode == 0, (r.stdout + ("\n" + r.stderr if r.returncode else "")).strip()
+
+    def before_call(self, v: Path) -> None:
+        import time
+        if self.pending:
+            self.schedule(v)
+        if self.pulled is not None and time.monotonic() - self.pulled < self.stale:
+            return
+        first = self.pulled is None
+        ok, said = self.run(v, "start", "--format", "plain")
+        self.pulled = time.monotonic()
+        if said and (first or not ok):
+            self.notes.append(("Vault sync: " if ok else "Vault pull failed: ") + said)
+
+    def wrote(self, v: Path) -> str:
+        self.pending = True
+        self.schedule(v)
+        return f"pending: pushed after {self.idle / 60:g} quiet minutes, or when the app quits"
+
+    def schedule(self, v: Path) -> None:
+        import threading
+        if self.timer:
+            self.timer.cancel()
+        self.timer = threading.Timer(self.idle, self.idle_end, args=(v,))
+        self.timer.daemon = True
+        self.timer.start()
+
+    def idle_end(self, v: Path) -> None:
+        with self.busy:
+            if self.pending:
+                self.end_now(v)
+
+    def end_now(self, v: Path) -> str:
+        with self.busy:
+            if self.timer:
+                self.timer.cancel()
+                self.timer = None
+            self.pending = False
+            ok, said = self.run(v, "end")
+            state = push_state(v, said)
+            if not ok and state == "pushed":
+                state = f"pushed, with a warning: {said}"
+            if state != "pushed":
+                self.notes.append(f"Vault sync: {state}")
+            return state
+
+    def shutdown(self) -> None:
+        with self.busy:
+            if not self.pending:
+                return
+            try:
+                v = vault()
+            except ToolError:
+                return
+            self.end_now(v)
+
+    def take_notes(self) -> list[str]:
+        notes, self.notes = self.notes, []
+        return notes
+
+
+SYNC = Sync()
 
 
 # ---------------------------------------------------------------- registry
@@ -380,18 +507,26 @@ def tool_list() -> list[dict]:
             for name, (_fn, desc, props, required) in TOOLS.items()]
 
 
+VAULTLESS = {"guide"}
+
+
 def call_tool(name: str, args: dict) -> dict:
     entry = TOOLS.get(name)
-    try:
-        if entry is None:
-            raise ToolError(f"unknown tool '{name}'")
-        out = entry[0](args if isinstance(args, dict) else {})
-        body, err = (out if isinstance(out, str) else json.dumps(out, indent=1)), False
-    except ToolError as e:
-        body, err = str(e), True
-    except Exception as e:                     # a bug must not take the server down mid-chat
-        body, err = f"dev-workbook server error: {type(e).__name__}: {e}", True
-    return {"content": [{"type": "text", "text": body}], "isError": err}
+    with SYNC.busy:
+        try:
+            if entry is None:
+                raise ToolError(f"unknown tool '{name}'")
+            if name not in VAULTLESS:
+                SYNC.before_call(vault())
+            out = entry[0](args if isinstance(args, dict) else {})
+            body, err = (out if isinstance(out, str) else json.dumps(out, indent=1)), False
+        except ToolError as e:
+            body, err = str(e), True
+        except Exception as e:                 # a bug must not take the server down mid-chat
+            body, err = f"dev-workbook server error: {type(e).__name__}: {e}", True
+        notes = SYNC.take_notes()
+    return {"content": [{"type": "text", "text": body}] + [{"type": "text", "text": n} for n in notes],
+            "isError": err}
 
 
 # ---------------------------------------------------------------- protocol
@@ -423,15 +558,25 @@ def send(msg: dict) -> None:
 
 
 def serve() -> None:
-    for line in sys.stdin:
-        try:
-            msg = json.loads(line)
-        except ValueError:
-            continue
-        if isinstance(msg, dict):
-            out = handle(msg)
-            if out is not None:
-                send(out)
+    import signal
+
+    def stop(_sig: int, _frame: object) -> None:
+        raise SystemExit(0)
+
+    for sig in (signal.SIGTERM, signal.SIGHUP):
+        signal.signal(sig, stop)
+    try:
+        for line in sys.stdin:
+            try:
+                msg = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(msg, dict):
+                out = handle(msg)
+                if out is not None:
+                    send(out)
+    finally:
+        SYNC.shutdown()        # stdin closed or a signal: the app is quitting
 
 
 if __name__ == "__main__":
