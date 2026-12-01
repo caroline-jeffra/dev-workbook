@@ -75,6 +75,9 @@ def cli(*args: str, stdin: str | None = None) -> subprocess.CompletedProcess:
 # ---------------------------------------------------------------- guide
 
 
+APP_SURFACE = ROOT / "skills" / "manage-project-workspaces" / "reference" / "app-surface.md"
+
+
 def skill_files() -> list[str]:
     skills = ROOT / "skills"
     return sorted(str(p.relative_to(skills)) for p in skills.glob("*/**/*.md") if p.is_file())
@@ -83,7 +86,11 @@ def skill_files() -> list[str]:
 def guide(args: dict) -> str:
     path = args.get("path")
     if not path:
-        return "Skill files `guide` can return (pass one as `path`):\n" + "\n".join(skill_files())
+        try:
+            surface = APP_SURFACE.read_text(encoding="utf-8")
+        except OSError:
+            surface = ""
+        return surface + "\n## Skill files `guide` can return\n\n" + "\n".join(skill_files()) + "\n"
     extra = ["--section", str(args["section"])] if args.get("section") else []
     r = cli("ref", str(path), *extra)
     if r.returncode != 0:

@@ -250,3 +250,8 @@ Read this only when `dev-workbook closeout` is unavailable	reference/closeout-ma
 ](closeout-manual.md)	reference/closeout.md	pointer
 ](closeout.md)	reference/closeout-manual.md	pointer
 ](templates/progress-log.md)	reference/closeout-manual.md	pointer
+# --- app-surface.md: the Claude desktop app, served by the guide tool
+**There is no shell and no repo here.**	reference/app-surface.md	new
+never pick one from folder names	reference/app-surface.md	new
+**Refusals are rules, not glitches.**	reference/app-surface.md	new
+When it isn't `pushed` and isn't pending	reference/app-surface.md	new
