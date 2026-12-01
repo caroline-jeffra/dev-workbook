@@ -4,3 +4,6 @@ __pycache__/
 
 # Private working notes — not part of the published plugin.
 docs/
+
+# Built by scripts/build_mcpb.py.
+dist/
