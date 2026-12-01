@@ -17,6 +17,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import shlex
 import subprocess
 import sys
@@ -30,6 +31,7 @@ import dev_workbook_paths as paths  # noqa: E402
 import vault_maintain  # noqa: E402
 import vault_settings  # noqa: E402
 import vault_spool  # noqa: E402
+import workspace_closeout  # noqa: E402
 import workspace_context  # noqa: E402
 
 CLI = ROOT / "bin" / "dev-workbook"
@@ -151,9 +153,12 @@ def list_workspaces(_args: dict) -> dict:
     v = vault()
     _rel, text = workspace_context.read_index(v)
     main, trial, _notes, unread = workspace_context.parse_index(text)
-    rows = [{"workspace": r.workspace, "repo": r.path, "status": overview_status(v, r.workspace)} for r in main]
-    rows += [{"workspace": r.workspace, "repo": r.path, "status": overview_status(v, r.workspace), "trial": True}
-             for r in trial]
+    rows = [{"workspace": r.workspace, "kind": "repo", "repo": r.path, "status": overview_status(v, r.workspace)}
+            for r in main]
+    rows += [{"workspace": r.workspace, "kind": "repo", "repo": r.path, "status": overview_status(v, r.workspace),
+              "trial": True} for r in trial]
+    rows += [{"workspace": ws, "kind": "topic", "about": about, "status": overview_status(v, ws)}
+             for ws, about in workspace_context.parse_topics(text)]
     out = {"vault": str(v), "server_version": plugin_version(), "workspaces": rows}
     if unread:
         out["warning"] = "the index has rows this server could not read; ask the user before assuming a workspace is missing"
@@ -296,6 +301,92 @@ def write_note(args: dict) -> dict:
         data = content.encode("utf-8")
         vault_spool.write_atomic(target, data)
     return {"path": norm, "version": version_of(data), "created": current is None, "sync": SYNC.wrote(v)}
+
+
+TOPIC_NAME = re.compile(r"[A-Z][A-Za-z0-9]{1,59}")
+TOPIC_SECTION = "## Topic workspaces\n\n| Workspace | About |\n|---|---|\n"
+TOPIC_OVERVIEW = """---
+type: overview
+status: active
+---
+
+# {title}
+
+**About:** {about}
+
+**Current focus:** just started
+
+## Next up
+
+## What this is
+
+{about}
+
+## Map
+
+- [[{name}/ProgressLog|ProgressLog]] · [[{name}/TopicIndex|TopicIndex]] · [[{name}/DecisionsIndex|DecisionsIndex]] · [[{name}/ThreadsIndex|ThreadsIndex]]
+"""
+
+
+def kebab(name: str) -> str:
+    return re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "-", name).lower()
+
+
+def words(name: str) -> str:
+    spaced = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", " ", name)
+    return spaced[:1] + spaced[1:].lower()
+
+
+def with_topic_row(index: str, name: str, about: str) -> str:
+    """The index with `name` added to its `## Topic workspaces` table, made if missing."""
+    row = f"| [[{name}/Overview]] | {about} |"
+    lines = index.split("\n")
+    span = workspace_context.topic_span(lines)
+    if span is None:
+        body = index.rstrip("\n")
+        return body + "\n\n" + TOPIC_SECTION + row + "\n"
+    rows = [i for i in range(span[0] + 1, span[1]) if lines[i].lstrip().startswith("|")]
+    if not rows:
+        lines[span[0]:span[0] + 1] = TOPIC_SECTION.rstrip("\n").split("\n") + [row]
+    else:
+        lines.insert(rows[-1] + 1, row)
+    return "\n".join(lines)
+
+
+def create_workspace(args: dict) -> dict:
+    v = vault()
+    name, about = args.get("name"), args.get("about")
+    if not isinstance(name, str) or not TOPIC_NAME.fullmatch(name):
+        raise ToolError("`name` must be PascalCase letters and digits, e.g. 'HomeRenovation' (acronyms as words: 'ApiDesign')")
+    if not isinstance(about, str) or not about.strip() or "\n" in about or "|" in about:
+        raise ToolError("`about` must be one line, without `|`: what the workspace is for")
+    about = about.strip()
+    writable(v)
+    rel, index = workspace_context.read_index(v)
+    if rel is None:
+        raise ToolError("the vault has no WorkspaceIndex yet; set it up from a coding agent session first")
+    target = vault_spool.inside(v, f"Projects/{name}")
+    if target is None:
+        raise ToolError(f"Projects/{name} goes through a symlink")
+    with VaultLock(v):
+        _rel, index = workspace_context.read_index(v)
+        main, trial, _n, _u = workspace_context.parse_index(index)
+        taken = {w.split("/", 1)[1].casefold() for w in [r.workspace for r in main + trial]
+                 + [t for t, _a in workspace_context.parse_topics(index)]}
+        taken |= {p.name.casefold() for p in (v / "Projects").iterdir() if p.is_dir()}
+        if name.casefold() in taken:
+            raise ToolError(f"a workspace named {name} already exists: pick it from list_workspaces, or choose another name")
+        target.mkdir()
+        vault_spool.write_atomic(target / ".vault-config.json", (json.dumps({
+            "project": kebab(name), "generated_types": ["index", "log-index"],
+            "index_types": ["index", "log-index", "overview", "meta", "glossary", "summary"],
+            "min_hits": 3, "title_weight": 4, "topics": {}}, indent=2) + "\n").encode())
+        vault_spool.write_atomic(target / "Overview.md",
+                                 TOPIC_OVERVIEW.format(title=words(name), about=about, name=name).encode())
+        vault_spool.write_atomic(target / "ProgressLog.md",
+                                 workspace_closeout.PROGRESS_NEW.format(project=words(name)).encode())
+        vault_spool.write_atomic(v / rel, with_topic_row(index, name, about).encode())
+    return {"workspace": f"Projects/{name}", "kind": "topic", "sync": SYNC.wrote(v)}
 
 
 REQUEST_SCHEMA = {
@@ -497,6 +588,14 @@ TOOLS: dict[str, tuple[Tool, str, dict, list[str]]] = {
                     "version": {"type": ["string", "null"],
                                 "description": "From read_note, or null to create a new note."}},
                    ["path", "content", "version"]),
+    "create_workspace": (create_workspace,
+                         "Create a topic workspace: one for a subject or project with no code repo, so "
+                         "chats about it share one durable record (Overview, Next up, log, notes). Only "
+                         "when the user asks for a new workspace and none in list_workspaces fits; confirm "
+                         "the name with the user first. Repo workspaces are created from a coding agent.",
+                         {"name": {"type": "string", "description": "PascalCase, e.g. 'HomeRenovation'."},
+                          "about": {"type": "string", "description": "One line: what the workspace is for."}},
+                         ["name", "about"]),
     "closeout": (closeout,
                  "Close out a session, or log progress, in one call: writes the day's log, its "
                  "ProgressLog line and the TasksArchive row, merging into anything already written for "
