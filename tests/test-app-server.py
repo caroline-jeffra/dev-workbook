@@ -122,6 +122,12 @@ check(text(r[2]).startswith("## When to log progress") and "## Step 4" not in te
       "guide returns one ## section", text(r[2])[:200])
 check(r[3]["result"]["isError"] and r[4]["result"]["isError"], "guide refuses paths outside skills/ and missing files")
 check("manage-project-workspaces/SKILL.md" in text(r[5]), "guide with no path lists what it can serve", text(r[5])[:300])
+app_ref = (ROOT / "skills" / "manage-project-workspaces" / "reference" / "app-surface.md").read_text()
+check(text(r[5]).startswith(app_ref), "guide with no path opens with the app-surface reference", text(r[5])[:200])
+for tool in ("list_workspaces", "workspace_brief", "read_note", "write_note", "closeout", "guide"):
+    check(f"`{tool}`" in app_ref, f"the app-surface reference maps a skill step onto {tool}")
+check(all(t in tools for t in ("list_workspaces", "workspace_brief", "read_note", "write_note", "closeout")),
+      "every tool the reference names exists")
 
 # ---------------------------------------------------------------- vaults
 

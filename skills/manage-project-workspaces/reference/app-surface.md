@@ -1,0 +1,32 @@
+# Using dev-workbook from the Claude app
+
+The Claude desktop app reads this through the `guide` tool, called with no arguments. There, the skills' shell steps become the dev-workbook server's tools.
+
+**There is no shell and no repo here.** Follow the same skill text, and do each step with the tool in this table:
+
+| The skill says | In the app |
+|---|---|
+| Run `dev-workbook context` | `list_workspaces`, then use the workspace the user names. If it's unclear, ask: never pick one from folder names |
+| A read: `dev-workbook brief` | `workspace_brief` |
+| Read a note (`sed`, `grep`, `cat`, Read) | `read_note` |
+| Write or edit a note (Write, Edit, `cat >>`, `sed -i`) | `read_note`, then `write_note` with the `version` it returned. Use `version: null` only for a new note |
+| `dev-workbook closeout` with JSON on stdin | `closeout`, with the same JSON as `request` |
+| `dev-workbook ref <skill>/<path>` or a link to a reference file | `guide` with `path`, and `section` for one `##` section |
+| `git` pull, commit or push, `sync=self`, `--commit` | Nothing: the server pulls before vault work and pushes after writes |
+| `background=yes`, `dev-workbook stage` | Never applies in the app |
+
+## Which skill text to follow
+
+- **What's next, where we left off, status** → `manage-project-workspaces/SKILL.md`, then `manage-project-workspaces/reference/read.md`.
+- **Log progress or close out** → `manage-project-workspaces/reference/closeout.md`, then the files it names (`writing-notes.md` first).
+- **Capture a note** → `capture-notes/SKILL.md`.
+
+## What the app can't do
+
+- **Needs a coding agent:** scaffolding a new workspace, ingesting a repo's docs, condensing the vault, summarizing a contribution, and renaming or deleting notes. Say so in one line and suggest a coding-agent session.
+- **Refusals are rules, not glitches.** A refused write names the rule it broke. Follow it, for example by reading the note again or using `closeout`; never try another path to get around it.
+
+## Report the sync
+
+- Each write's result has a `sync` field, and `closeout`'s says whether the push worked.
+- When it isn't `pushed` and isn't pending, tell the user in one line, with the reason.
