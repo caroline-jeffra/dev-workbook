@@ -239,6 +239,85 @@ check((u2 / "HouseStyles" / "Acme" / "PullRequest.md").read_text() == "Template:
       "a link inside a folder listed as unmanaged is not rewritten")
 check("[[UseOldHost]]" in (u2 / "Resources" / "Elsewhere.md").read_text(), "links elsewhere still are")
 
+section("referrers: what still points at a note")
+r_tmp = Path(tempfile.mkdtemp(prefix="dev-workbook-rn-refs."))
+try:
+    OLD = "Projects/Alpha/Decisions/use-old-host.md"
+    v = build(r_tmp / "a")
+    blocking, history = rn.referrers(v, OLD, conservative=False)
+    check("Resources/Elsewhere.md" in blocking, "a bare link from a current note blocks", str(blocking))
+    check("Projects/Alpha/Decisions/UseNewHost.md" in blocking
+          and "Projects/Alpha/Decisions/UseNewerHost.md" in blocking
+          and "Projects/Alpha/Decisions/BlockList.md" in blocking,
+          "supersedes: scalar, inline and block list all block", str(blocking))
+    check(history == ["Archived/old/Note.md", "Projects/Alpha/Log/2026-10-01.md"],
+          "Log/ and Archived/ referrers are history, not blocking", str(history))
+    check(blocking == sorted(blocking), "the lists are sorted")
+    check(OLD not in blocking + history, "a note's own links to itself do not count")
+
+    log_text = (v / "Projects/Alpha/Log/2026-10-01.md").read_text()
+    for form in ("[[use-old-host|the old one]]", "[[Projects/Alpha/Decisions/use-old-host]]",
+                 "[[use-old-host.md|md]]", "[[use-old-host\\|cell]]"):
+        write(v / "Resources/Probe.md", f"x {form}\n")
+        b, _h = rn.referrers(v, OLD)
+        check("Resources/Probe.md" in b, f"link form {form} is found")
+    write(v / "Resources/Probe.md", "x [[use-old-host-two]] [[Beta/use-old-host]]\n")
+    check("Resources/Probe.md" not in rn.referrers(v, OLD)[0], "a longer name and another workspace's path are not")
+    write(v / "Resources/Probe.md", "```\n[[use-old-host]]\n```\n")
+    check("Resources/Probe.md" in rn.referrers(v, OLD)[0], "a link inside a code fence still counts")
+    (v / "Resources/Probe.md").unlink()
+
+    for hist in ("Projects/Alpha/ProgressLog.md", "TasksArchive.md"):
+        write(v / hist, "- [[use-old-host]]\n")
+        b, h = rn.referrers(v, OLD)
+        check(hist in h and hist not in b, f"{hist} is history")
+    write(v / "Projects/Alpha/Threads/ProgressLog.md", "[[use-old-host]]\n")
+    check("Projects/Alpha/Threads/ProgressLog.md" in rn.referrers(v, OLD)[0],
+          "a ProgressLog.md deeper than the workspace root is a current note")
+
+    write(v / "HouseStyles/T.md", "[[use-old-host]]\n")
+    write(v / ".dev-workbook.json", '{"unmanaged": ["HouseStyles"]}')
+    write(v / ".hidden/H.md", "[[use-old-host]]\n")
+    check(not any(x.startswith(("HouseStyles", ".hidden")) for x in sum(rn.referrers(v, OLD), [])),
+          "unmanaged folders and dot-directories are not scanned")
+    (v / "Resources/Link.md").symlink_to(v / "Resources/Elsewhere.md")
+    check("Resources/Link.md" not in sum(rn.referrers(v, OLD), []), "a symlinked note is not scanned")
+
+    section("referrers: an ambiguous link counts only when conservative")
+    SH = "Projects/Alpha/Threads/shared-name.md"
+    write(v / "Projects/Beta/Overview.md", "# Beta\n\n- [[shared-name]]\n")
+    strict = rn.referrers(v, SH, conservative=False)
+    loose = rn.referrers(v, SH, conservative=True)
+    check("Projects/Beta/Overview.md" not in strict[0], "Beta's bare [[shared-name]] is not Alpha's note", str(strict))
+    check("Projects/Beta/Overview.md" in loose[0], "but may mean it, so a conservative scan reports it", str(loose))
+    check("Projects/Alpha/Overview.md" in strict[0] and "Projects/Alpha/Overview.md" in loose[0],
+          "a link from inside the workspace counts either way")
+
+    section("referrers: a note that is not UTF-8 fails closed")
+    (v / "Resources/Bad.md").write_bytes(b"\xff\xfe not utf-8 [[use-old-host]]")
+    try:
+        rn.referrers(v, OLD)
+        check(False, "non-UTF-8 note refused")
+    except ValueError as exc:
+        check("Resources/Bad.md" in str(exc), "non-UTF-8 note refused, naming the file", str(exc))
+    (v / "Resources/Bad.md").unlink()
+
+    section("referrers: parity with a rename")
+    for name in ("use-old-host", "shared-name"):
+        src = {"use-old-host": OLD, "shared-name": SH}[name]
+        pv = build(r_tmp / ("p-" + name))
+        pb, ph = rn.referrers(pv, src, conservative=False)
+        expected = {x for x in pb + ph if not x.startswith("Archived/")}
+        snap = {p.relative_to(pv).as_posix(): p.read_bytes() for p in pv.rglob("*.md")}
+        _links, files = rn.rename(pv, src, src.replace(name, "Renamed"), dry_run=True)
+        rn.rename(pv, src, src.replace(name, "Renamed"))
+        changed = {k for k, val in snap.items() if k != src and (pv / k).read_bytes() != val}
+        check(changed == expected and files == len(expected),
+              f"{name}: the files a rename changes are the non-Archived referrers",
+              f"changed={sorted(changed)} expected={sorted(expected)} dry={files}")
+finally:
+    shutil.rmtree(r_tmp, ignore_errors=True)
+
 print()
 if not FAIL:
     print(f"\033[32m{PASS} passed\033[0m")
