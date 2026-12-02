@@ -53,6 +53,18 @@ from vault_maintain import shortest_ref, suffix_counts, write_atomic  # noqa: E4
 SUPERSESSION_KEYS = ("supersedes", "superseded_by")
 
 
+def quote(text: str, limit: int = 200) -> str:
+    """Text from the vault as one safe token: control and format characters escaped, backticked."""
+    out = []
+    for ch in text[:limit]:
+        if ch == "`" or not ch.isprintable():
+            code = ord(ch)
+            out.append(f"\\x{code:02x}" if code < 0x100 else f"\\u{code:04x}" if code < 0x10000 else f"\\U{code:08x}")
+        else:
+            out.append(ch)
+    return "`" + "".join(out) + ("…" if len(text) > limit else "") + "`"
+
+
 def is_versioned(vault: Path) -> bool:
     r = subprocess.run(["git", "-C", str(vault), "rev-parse", "--is-inside-work-tree"],
                        capture_output=True, text=True)
@@ -69,10 +81,12 @@ def is_tracked(vault: Path, rel: str) -> bool:
 def notes(vault: Path, archived: bool = False):
     """Every note whose links a rename may rewrite — never one in a folder listed as unmanaged.
     `archived` adds Archived/, which a rename never edits but a delete must know links into."""
-    skip = (() if archived else ("Archived",)) + tuple(vault_settings.unmanaged(vault))
+    skip = () if archived else ("Archived",)
+    unmanaged = {u.casefold() for u in vault_settings.unmanaged(vault)}
     for p in vault.rglob("*.md"):
         rel = p.relative_to(vault)
-        if any(part.startswith(".") for part in rel.parts) or rel.parts[0] in skip:
+        if any(part.startswith(".") for part in rel.parts) or rel.parts[0] in skip \
+                or rel.parts[0].casefold() in unmanaged:
             continue
         if p.is_symlink():
             continue
@@ -94,13 +108,13 @@ def name_forms(name: str) -> list[str]:
     return sorted({nfc(name), unicodedata.normalize("NFD", name)}, key=len, reverse=True)
 
 
-def rewrite_supersession(text: str, old: str, new: str) -> str:
+def rewrite_supersession(text: str, old: str, new: str, flags: int = 0) -> str:
     """Rewrite the old name inside supersedes/superseded_by values, in any YAML list shape."""
     m = re.match(r"---\n(.*?)\n---\n", text, re.S)
     if not m:
         return text
     lines, key = m.group(1).split("\n"), None
-    token = re.compile(r"(?<![\w-])" + re.escape(old) + r"(?![\w-])")
+    token = re.compile(r"(?<![\w-])" + re.escape(old) + r"(?![\w-])", flags)
     for i, line in enumerate(lines):
         km = re.match(r"^([A-Za-z_][\w-]*):(.*)$", line)
         if km:
@@ -118,12 +132,12 @@ def in_vault(vault: Path, rel: str) -> Path:
     p = Path(rel)
     if not rel or p.is_absolute() or any(part in ("", ".", "..") or part.startswith(".")
                                          for part in p.parts):
-        raise ValueError(f"not a path inside the vault: {rel}")
+        raise ValueError(f"not a path inside the vault: {quote(rel)}")
     cur = vault
     for part in p.parts:
         cur = cur / part
         if cur.is_symlink():
-            raise ValueError(f"refusing a path through a symlink: {rel}")
+            raise ValueError(f"refusing a path through a symlink: {quote(rel)}")
     return cur
 
 
@@ -137,14 +151,15 @@ class Matcher:
         self.ws = workspace_of(rel)
         # By name, not rglob(name): a name holding `[`, `*` or `?` is a glob pattern to rglob.
         self.forms = name_forms(self.name)
-        self.shared = any(p.relative_to(vault) != rel and nfc(p.name) == nfc(rel.name) for p in vault.rglob("*.md")
-                          if not any(x.startswith(".") for x in p.relative_to(vault).parts))
         # Every note the vault's links can resolve to — Archived/ included, since links still reach it.
-        self.paths = {
-            nfc(r.with_suffix("").as_posix())
-            for r in (p.relative_to(vault) for p in vault.rglob("*.md"))
-            if not any(x.startswith(".") for x in r.parts)
-        }
+        walked = [r for r in (p.relative_to(vault) for p in vault.rglob("*.md"))
+                  if not any(x.startswith(".") for x in r.parts)]
+        self.shared = any(r != rel and nfc(r.name) == nfc(rel.name) for r in walked)
+        self.paths = {nfc(r.with_suffix("").as_posix()) for r in walked}
+        # Indexed by lower-cased last path component: a link names a note by the end of its path.
+        self._by_last: dict[str, list[str]] = {}
+        for path in self.paths:
+            self._by_last.setdefault(path.lower().rsplit("/", 1)[-1], []).append(path)
         self.old_rel = nfc(rel.with_suffix("").as_posix())
         # Path prefixes that can only mean this note: its own folder, and its workspace root.
         folders = [nfc(str(rel.parent))] + ([nfc(str(self.ws))] if self.ws else [])
@@ -154,14 +169,15 @@ class Matcher:
                 self.prefixes.add((f + "/").lower())
                 self.prefixes.add((f.replace("Projects/", "", 1) + "/").lower())
         self.link = re.compile(
-            r"\[\[((?:[^\[\]|#\n]*/)?)(?:" + "|".join(map(re.escape, self.forms))
-            + r")(?:\.md)?(?=\]\]|\||\\\||#)",
+            r"\[\[[ \t]*((?:[^\[\]|#\n]*/)?)(?:" + "|".join(map(re.escape, self.forms))
+            + r")(?:\.md)?[ \t]*(?=\]\]|\||\\\||#)",
             re.IGNORECASE,
         )
 
     def named_by(self, target: str) -> list[str]:
         t = nfc(target).lower()
-        return [p for p in self.paths if p.lower() == t or p.lower().endswith("/" + t)]
+        return [p for p in self._by_last.get(t.rsplit("/", 1)[-1], ())
+                if p.lower() == t or p.lower().endswith("/" + t)]
 
     def in_workspace(self, rel: Path) -> bool:
         return self.ws is not None and rel.is_relative_to(self.ws)
@@ -186,7 +202,9 @@ class Matcher:
         return any(self.names(m.group(1), in_ws, conservative) for m in self.link.finditer(text))
 
     def supersedes_in(self, text: str) -> bool:
-        return any(rewrite_supersession(text, form, "\0") != text for form in self.forms)
+        # Detection only, so conservative: CRLF frontmatter and any letter case count.
+        text = text.replace("\r\n", "\n")
+        return any(rewrite_supersession(text, form, "\0", re.IGNORECASE) != text for form in self.forms)
 
 
 def is_history(rel: Path) -> bool:
@@ -213,7 +231,7 @@ def referrers(vault: Path, old: str, conservative: bool = True) -> tuple[list[st
         try:
             text = p.read_text(encoding="utf-8")
         except UnicodeDecodeError:
-            raise ValueError(f"cannot scan {r.as_posix()}: it is not valid UTF-8") from None
+            raise ValueError(f"cannot scan {quote(r.as_posix())}: it is not valid UTF-8") from None
         in_ws = m.in_workspace(r)
         if m.links_in(text, in_ws, conservative) or (
                 m.supersession_applies(in_ws, conservative) and m.supersedes_in(text)):
@@ -225,13 +243,13 @@ def rename(vault: Path, old: str, new: str, dry_run: bool = False) -> tuple[int,
     """Returns (links rewritten, files changed). Raises ValueError on a refused rename."""
     src, dst = in_vault(vault, old), in_vault(vault, new)
     if not src.is_file():
-        raise ValueError(f"no such note: {old}")
+        raise ValueError(f"no such note: {quote(old)}")
     if src.suffix != ".md":
-        raise ValueError(f"only a .md note can be renamed: {old}")
+        raise ValueError(f"only a .md note can be renamed: {quote(old)}")
     if dst.exists():
-        raise ValueError(f"target already exists: {new}")
+        raise ValueError(f"target already exists: {quote(new)}")
     if dst.suffix != ".md":
-        raise ValueError(f"target must be a .md file: {new}")
+        raise ValueError(f"target must be a .md file: {quote(new)}")
 
     m = Matcher(vault, old)
     new_name = dst.stem
@@ -291,8 +309,8 @@ def main(argv: list[str] | None = None) -> int:
     try:
         with vault_lock.locked(vault):
             links, files = rename(vault, a.old, a.new, a.dry_run)
-    except (ValueError, vault_lock.Busy) as exc:
-        print(f"rename_note: {exc}", file=sys.stderr)
+    except (ValueError, vault_lock.Busy, OSError, subprocess.SubprocessError) as exc:
+        print(f"rename_note: {' '.join(str(exc).split())}", file=sys.stderr)
         return 1
     verb = "would rewrite" if a.dry_run else "rewrote"
     print(f"{a.old} -> {a.new}: {verb} {links} link(s) in {files} file(s)")

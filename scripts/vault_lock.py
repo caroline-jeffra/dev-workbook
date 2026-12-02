@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import fcntl
 import hashlib
+import math
 import os
 import tempfile
 import time
@@ -25,9 +26,10 @@ class Busy(Exception):
 
 def wait_seconds() -> float:
     try:
-        return max(float(os.environ["DEVWB_LOCK_WAIT"]), 0.0)
+        value = float(os.environ["DEVWB_LOCK_WAIT"])
     except (KeyError, ValueError):
         return WAIT
+    return max(value, 0.0) if math.isfinite(value) else WAIT   # nan and inf would wait forever
 
 
 @contextmanager
@@ -43,7 +45,7 @@ def locked(vault: Path, wait: float | None = None):
             try:
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 break
-            except OSError:
+            except BlockingIOError:     # EWOULDBLOCK/EAGAIN: held elsewhere; any other OSError propagates
                 if time.monotonic() >= deadline:
                     raise Busy("vault busy, retry") from None
                 time.sleep(0.05)

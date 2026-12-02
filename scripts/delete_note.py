@@ -19,7 +19,8 @@ vault's own rules for what may be deleted lived only in skill text; this enforce
 
 References from history notes (a workspace's `Log/` and `ProgressLog.md`, `TasksArchive.md`,
 `Archived/`) do not block; a successful delete lists them as links left pointing at a deleted note.
-Links from folders listed as unmanaged are not checked.
+Links from folders listed as unmanaged are not checked; nor are Markdown links like
+`[x](Resources/foo.md)` or `.canvas` files, which neither this nor a rename counts or rewrites.
 
 The deletion is staged, not committed: the session-end sync commits everything pending, under its
 own message. Recover with `git log --diff-filter=D -- <path>` and `git checkout <sha>^ -- <path>`.
@@ -41,23 +42,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import vault_lock  # noqa: E402
 import vault_settings  # noqa: E402
 from dev_workbook_paths import resolve_vault  # noqa: E402
-from rename_note import in_vault, is_versioned, referrers  # noqa: E402
+from rename_note import in_vault, is_versioned, quote, referrers  # noqa: E402
 
 NEVER_UNDER = ("projects", "contributions")
 NEVER_AT_ROOT = ("home.md", "tasksarchive.md", "workplanning.md")
 SHOW = 20
-
-
-def quote(text: str, limit: int = 200) -> str:
-    """Text from the vault as one safe token: control and format characters escaped, backticked."""
-    out = []
-    for ch in text[:limit]:
-        if ch == "`" or not ch.isprintable():
-            code = ord(ch)
-            out.append(f"\\x{code:02x}" if code < 0x100 else f"\\u{code:04x}" if code < 0x10000 else f"\\U{code:08x}")
-        else:
-            out.append(ch)
-    return "`" + "".join(out) + ("…" if len(text) > limit else "") + "`"
 
 
 def listed(paths: list[str]) -> str:
@@ -74,11 +63,11 @@ def git(vault: Path, *args: str) -> subprocess.CompletedProcess:
 def check_location(vault: Path, rel: str) -> None:
     parts = [p.casefold() for p in Path(rel).parts]
     if parts[0] in NEVER_UNDER:
-        raise ValueError(f"{rel} is in {Path(rel).parts[0]}/, whose notes are never deleted")
+        raise ValueError(f"{quote(rel)} is in {Path(rel).parts[0]}/, whose notes are never deleted")
     if parts[0] in {u.casefold() for u in vault_settings.unmanaged(vault)}:
-        raise ValueError(f"{rel} is in an unmanaged folder, which dev-workbook never changes")
+        raise ValueError(f"{quote(rel)} is in an unmanaged folder, which dev-workbook never changes")
     if len(parts) == 1 and parts[0] in NEVER_AT_ROOT:
-        raise ValueError(f"{rel} is a root note that is never deleted")
+        raise ValueError(f"{quote(rel)} is a root note that is never deleted")
 
 
 def check_recoverable(vault: Path, rel: str) -> None:
@@ -87,13 +76,22 @@ def check_recoverable(vault: Path, rel: str) -> None:
         raise ValueError("the vault is not a git repository, so a deleted note could not be recovered")
     if git(vault, "rev-parse", "--verify", "-q", "HEAD").returncode != 0:
         raise ValueError("the vault has no commits yet, so a deleted note could not be recovered")
+    if git(vault, "symbolic-ref", "-q", "HEAD").returncode != 0:
+        raise ValueError("the vault is on a detached HEAD, where a commit may be lost: check out a branch first")
+    gd = git(vault, "rev-parse", "--git-dir").stdout.strip()
+    if gd:
+        gitdir = Path(gd) if Path(gd).is_absolute() else vault / gd
+        for marker, state in (("MERGE_HEAD", "a merge"), ("rebase-merge", "a rebase"), ("rebase-apply", "a rebase"),
+                              ("CHERRY_PICK_HEAD", "a cherry-pick"), ("REVERT_HEAD", "a revert")):
+            if (gitdir / marker).exists():
+                raise ValueError(f"the vault has {state} in progress: finish or abort it first")
     if git(vault, "ls-files", "--error-unmatch", "--", rel).returncode != 0:
-        raise ValueError(f"{rel} is not tracked by git, so it could not be recovered")
+        raise ValueError(f"{quote(rel)} is not tracked by git, so it could not be recovered")
     flag = git(vault, "ls-files", "-v", "--", rel).stdout[:1]
     changed = git(vault, "status", "--porcelain", "--untracked-files=no", "--", rel).stdout.strip()
     if changed or flag != "H":
         why = "has uncommitted changes" if changed else "is marked assume-unchanged or skip-worktree"
-        raise ValueError(f"{rel} {why}, so its content would not be recoverable: commit or discard them first")
+        raise ValueError(f"{quote(rel)} {why}, so its content would not be recoverable: commit or discard them first")
 
 
 def title_of(text: str) -> str | None:
@@ -107,10 +105,10 @@ def delete(vault: Path, rel: str, dry_run: bool = False) -> tuple[str | None, li
     """(the note's title, history notes left linking to it). Raises ValueError on a refusal."""
     path = in_vault(vault, rel)
     if path.suffix != ".md":
-        raise ValueError(f"only a .md note can be deleted: {rel}")
+        raise ValueError(f"only a .md note can be deleted: {quote(rel)}")
     check_location(vault, rel)
     if not path.is_file():
-        raise ValueError(f"no such note: {rel}")
+        raise ValueError(f"no such note: {quote(rel)}")
     check_recoverable(vault, rel)
     blocking, history = referrers(vault, rel)
     if blocking:
@@ -140,8 +138,8 @@ def main(argv: list[str] | None = None) -> int:
     try:
         with vault_lock.locked(vault):
             title, history = delete(vault, a.path, a.dry_run)
-    except (ValueError, vault_lock.Busy) as exc:
-        print(f"delete_note: {exc}", file=sys.stderr)
+    except (ValueError, vault_lock.Busy, OSError, subprocess.SubprocessError) as exc:
+        print(f"delete_note: {' '.join(str(exc).split())}", file=sys.stderr)
         return 1
     left = (f"{len(history)} history note(s) link to it and would be left pointing at a deleted note: {listed(history)}"
             if a.dry_run else
