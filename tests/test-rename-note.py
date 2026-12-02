@@ -302,6 +302,21 @@ try:
         check("Resources/Bad.md" in str(exc), "non-UTF-8 note refused, naming the file", str(exc))
     (v / "Resources/Bad.md").unlink()
 
+    section("referrers and rename: Unicode forms")
+    import unicodedata
+    nfd, nfc_ = unicodedata.normalize("NFD", "Café"), unicodedata.normalize("NFC", "Café")
+    uv = r_tmp / "u"
+    write(uv / f"Resources/{nfd}.md", "# cafe\n")
+    write(uv / "Resources/Menu.md", f"See [[{nfc_}]].\n")
+    write(uv / "Resources/Old.md", f"---\nsuperseded_by: {nfc_}\n---\n\n# Old\n")
+    b, _h = rn.referrers(uv, f"Resources/{nfd}.md")
+    check(b == ["Resources/Menu.md", "Resources/Old.md"],
+          "a composed link and supersession value name a decomposed file", str(b))
+    rn.rename(uv, f"Resources/{nfd}.md", "Resources/Cafe2.md")
+    check("[[Cafe2]]" in (uv / "Resources/Menu.md").read_text()
+          and "superseded_by: Cafe2" in (uv / "Resources/Old.md").read_text(),
+          "and a rename rewrites both", (uv / "Resources/Menu.md").read_text())
+
     section("referrers: parity with a rename")
     for name in ("use-old-host", "shared-name"):
         src = {"use-old-host": OLD, "shared-name": SH}[name]
