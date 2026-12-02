@@ -27,7 +27,7 @@ Every rewritten link uses the shortest path that names the moved note and no oth
 new name is unique, `[[Alpha/Log/2026-10-01]]` when it is not.
 
 The file is moved with `git mv` when git tracks it, a plain move otherwise. Concurrent callers
-are serialised with a lock, so parallel runs never interleave read-modify-write on one note.
+are serialised with a lock (vault_lock.py, shared with delete_note.py), so parallel runs never interleave read-modify-write on one note.
 Fails closed: a missing source or an existing target changes nothing, and neither does a path that
 leaves the vault (absolute, `..`, a dot-directory, or through a symlink) — git stores symlinks, so
 one can arrive with a pull and must not turn a rename into a move out of, or into, the vault. The
@@ -37,18 +37,15 @@ note is moved before any link is rewritten, so a failed move leaves every note a
 from __future__ import annotations
 
 import argparse
-import fcntl
-import hashlib
-import os
 import re
 import subprocess
 import sys
-import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "hooks"))
 
 import vault_settings  # noqa: E402
+import vault_lock  # noqa: E402
 from dev_workbook_paths import resolve_vault  # noqa: E402
 from vault_maintain import shortest_ref, suffix_counts, write_atomic  # noqa: E402
 
@@ -68,9 +65,10 @@ def is_tracked(vault: Path, rel: str) -> bool:
     return r.returncode == 0
 
 
-def notes(vault: Path):
-    """Every note whose links a rename may rewrite — never one in a folder listed as unmanaged."""
-    skip = ("Archived", *vault_settings.unmanaged(vault))
+def notes(vault: Path, archived: bool = False):
+    """Every note whose links a rename may rewrite — never one in a folder listed as unmanaged.
+    `archived` adds Archived/, which a rename never edits but a delete must know links into."""
+    skip = (() if archived else ("Archived",)) + tuple(vault_settings.unmanaged(vault))
     for p in vault.rglob("*.md"):
         rel = p.relative_to(vault)
         if any(part.startswith(".") for part in rel.parts) or rel.parts[0] in skip:
@@ -117,6 +115,97 @@ def in_vault(vault: Path, rel: str) -> Path:
     return cur
 
 
+class Matcher:
+    """Which `[[links]]` and supersession values name one note — rename's rewrite and delete's
+    referrer scan ask the same question, so they cannot disagree about what a link means."""
+
+    def __init__(self, vault: Path, old: str):
+        self.rel = rel = Path(old)
+        self.name = rel.stem
+        self.ws = workspace_of(rel)
+        # By name, not rglob(name): a name holding `[`, `*` or `?` is a glob pattern to rglob.
+        self.shared = any(p.relative_to(vault) != rel and p.name == rel.name for p in vault.rglob("*.md")
+                          if not any(x.startswith(".") for x in p.relative_to(vault).parts))
+        # Every note the vault's links can resolve to — Archived/ included, since links still reach it.
+        self.paths = {
+            r.with_suffix("").as_posix()
+            for r in (p.relative_to(vault) for p in vault.rglob("*.md"))
+            if not any(x.startswith(".") for x in r.parts)
+        }
+        self.old_rel = rel.with_suffix("").as_posix()
+        # Path prefixes that can only mean this note: its own folder, and its workspace root.
+        folders = [str(rel.parent)] + ([str(self.ws)] if self.ws else [])
+        self.prefixes = set()
+        for f in folders:
+            if f and f != ".":
+                self.prefixes.add((f + "/").lower())
+                self.prefixes.add((f.replace("Projects/", "", 1) + "/").lower())
+        self.link = re.compile(
+            r"\[\[((?:[^\[\]|#\n]*/)?)" + re.escape(self.name) + r"(?:\.md)?(?=\]\]|\||\\\||#)",
+            re.IGNORECASE,
+        )
+
+    def named_by(self, target: str) -> list[str]:
+        t = target.lower()
+        return [p for p in self.paths if p.lower() == t or p.lower().endswith("/" + t)]
+
+    def in_workspace(self, rel: Path) -> bool:
+        return self.ws is not None and rel.is_relative_to(self.ws)
+
+    def names(self, pre: str, in_ws: bool, conservative: bool = False) -> bool:
+        """Does a link written with path prefix `pre`, in a note that is (`in_ws`) or is not in the
+        note's workspace, mean this note? Conservative: an ambiguous link counts too."""
+        if pre.lower() in self.prefixes:
+            return True
+        # Resolve the link the way a viewer does: by the end of the note's path. A
+        # `[[Log/x]]` written in another workspace means that workspace's log, not this one.
+        hits = self.named_by(pre + self.name)
+        if self.old_rel not in hits:
+            return False
+        return conservative or len(hits) == 1 or in_ws
+
+    def supersession_applies(self, in_ws: bool, conservative: bool = False) -> bool:
+        return conservative or not self.shared or in_ws
+
+    def links_in(self, text: str, in_ws: bool, conservative: bool = False) -> bool:
+        return any(self.names(m.group(1), in_ws, conservative) for m in self.link.finditer(text))
+
+    def supersedes_in(self, text: str) -> bool:
+        return rewrite_supersession(text, self.name, "\0") != text
+
+
+def is_history(rel: Path) -> bool:
+    """Notes that record what happened rather than what is true now: a link from one to a deleted
+    note is left pointing at it, not a reason to keep the note."""
+    parts = [p.casefold() for p in rel.parts]
+    if parts[0] in ("archived", ) or parts == ["tasksarchive.md"]:
+        return True
+    return parts[0] == "projects" and len(parts) >= 3 and (
+        parts[2] == "log" or (len(parts) == 3 and parts[2] == "progresslog.md"))
+
+
+def referrers(vault: Path, old: str, conservative: bool = True) -> tuple[list[str], list[str]]:
+    """(blocking, history): sorted vault-relative paths of the notes that link to `old` or name it
+    in `supersedes:` / `superseded_by:`. Blocking are current-state notes, history are the rest
+    (is_history). Never scans unmanaged folders, dot-directories, symlinks or the note itself.
+    Raises ValueError naming a note that is not valid UTF-8."""
+    m = Matcher(vault, old)
+    blocking: list[str] = []
+    history: list[str] = []
+    for p, r in notes(vault, archived=True):
+        if r == m.rel:
+            continue
+        try:
+            text = p.read_text(encoding="utf-8")
+        except UnicodeDecodeError:
+            raise ValueError(f"cannot scan {r.as_posix()}: it is not valid UTF-8") from None
+        in_ws = m.in_workspace(r)
+        if m.links_in(text, in_ws, conservative) or (
+                m.supersession_applies(in_ws, conservative) and m.supersedes_in(text)):
+            (history if is_history(r) else blocking).append(r.as_posix())
+    return sorted(blocking), sorted(history)
+
+
 def rename(vault: Path, old: str, new: str, dry_run: bool = False) -> tuple[int, int]:
     """Returns (links rewritten, files changed). Raises ValueError on a refused rename."""
     src, dst = in_vault(vault, old), in_vault(vault, new)
@@ -129,58 +218,26 @@ def rename(vault: Path, old: str, new: str, dry_run: bool = False) -> tuple[int,
     if dst.suffix != ".md":
         raise ValueError(f"target must be a .md file: {new}")
 
+    m = Matcher(vault, old)
     old_name, new_name = src.stem, dst.stem
-    rel = Path(old)
-    ws = workspace_of(rel)
-    # By name, not rglob(src.name): a name holding `[`, `*` or `?` is a glob pattern to rglob.
-    shared = any(p != src and p.name == src.name for p in vault.rglob("*.md")
-                 if not any(x.startswith(".") for x in p.relative_to(vault).parts))
+    new_rel = Path(new).with_suffix("").as_posix()
+    new_ref = shortest_ref(new_rel, suffix_counts((m.paths - {m.old_rel}) | {new_rel}))
 
-    # Every note the vault's links can resolve to — Archived/ included, since links still reach it.
-    paths = {
-        r.with_suffix("").as_posix()
-        for r in (p.relative_to(vault) for p in vault.rglob("*.md"))
-        if not any(x.startswith(".") for x in r.parts)
-    }
-    old_rel, new_rel = rel.with_suffix("").as_posix(), Path(new).with_suffix("").as_posix()
-    new_ref = shortest_ref(new_rel, suffix_counts((paths - {old_rel}) | {new_rel}))
-
-    def named_by(target: str) -> list[str]:
-        t = target.lower()
-        return [p for p in paths if p.lower() == t or p.lower().endswith("/" + t)]
-
-    # Path prefixes that can only mean this note: its own folder, and its workspace root.
-    folders = [str(rel.parent)] + ([str(ws)] if ws else [])
-    prefixes = set()
-    for f in folders:
-        if f and f != ".":
-            prefixes.add((f + "/").lower())
-            prefixes.add((f.replace("Projects/", "", 1) + "/").lower())
-
-    link = re.compile(
-        r"\[\[((?:[^\[\]|#\n]*/)?)" + re.escape(old_name) + r"(?:\.md)?(?=\]\]|\||\\\||#)",
-        re.IGNORECASE,
-    )
     links = files = 0
     pending: list[tuple[Path, str]] = []
     for p, r in notes(vault):
-        in_ws = ws is not None and r.is_relative_to(ws)
+        in_ws = m.in_workspace(r)
         text = p.read_text(encoding="utf-8")
 
-        def sub(m: re.Match) -> str:
+        def sub(match: re.Match) -> str:
             nonlocal links
-            pre = m.group(1)
-            if pre.lower() not in prefixes:
-                # Resolve the link the way a viewer does: by the end of the note's path. A
-                # `[[Log/x]]` written in another workspace means that workspace's log, not this one.
-                hits = named_by(pre + old_name)
-                if old_rel not in hits or (len(hits) > 1 and not in_ws):
-                    return m.group(0)
+            if not m.names(match.group(1), in_ws):
+                return match.group(0)
             links += 1
             return "[[" + new_ref
 
-        out = link.sub(sub, text)
-        if not shared or in_ws:
+        out = m.link.sub(sub, text)
+        if m.supersession_applies(in_ws):
             out = rewrite_supersession(out, old_name, new_name)
         if out != text:
             files += 1
@@ -215,18 +272,12 @@ def main(argv: list[str] | None = None) -> int:
         print(f"rename_note: vault not found: {vault}", file=sys.stderr)
         return 2
     vault = vault.resolve()
-    key = hashlib.sha1(str(vault).encode()).hexdigest()[:12]
-    # O_NOFOLLOW and no truncation: in a shared temp dir, a planted symlink must not turn
-    # opening the lock into clobbering whatever it points at.
-    fd = os.open(Path(tempfile.gettempdir()) / f"dev-workbook-rename-{key}.lock",
-                 os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW, 0o600)
-    with os.fdopen(fd, "w") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        try:
+    try:
+        with vault_lock.locked(vault):
             links, files = rename(vault, a.old, a.new, a.dry_run)
-        except ValueError as exc:
-            print(f"rename_note: {exc}", file=sys.stderr)
-            return 1
+    except (ValueError, vault_lock.Busy) as exc:
+        print(f"rename_note: {exc}", file=sys.stderr)
+        return 1
     verb = "would rewrite" if a.dry_run else "rewrote"
     print(f"{a.old} -> {a.new}: {verb} {links} link(s) in {files} file(s)")
     return 0
