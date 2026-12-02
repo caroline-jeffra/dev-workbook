@@ -40,6 +40,7 @@ import argparse
 import re
 import subprocess
 import sys
+import unicodedata
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "hooks"))
@@ -80,6 +81,17 @@ def notes(vault: Path, archived: bool = False):
 
 def workspace_of(rel: Path) -> Path | None:
     return Path(*rel.parts[:2]) if rel.parts[0] == "Projects" and len(rel.parts) > 2 else None
+
+
+def nfc(s: str) -> str:
+    """Names compared in one Unicode form: macOS may store `é` decomposed while a link types it
+    composed, and a viewer treats the two as the same note."""
+    return unicodedata.normalize("NFC", s)
+
+
+def name_forms(name: str) -> list[str]:
+    """The spellings of a name a link or a supersession value may use, longest first."""
+    return sorted({nfc(name), unicodedata.normalize("NFD", name)}, key=len, reverse=True)
 
 
 def rewrite_supersession(text: str, old: str, new: str) -> str:
@@ -124,29 +136,31 @@ class Matcher:
         self.name = rel.stem
         self.ws = workspace_of(rel)
         # By name, not rglob(name): a name holding `[`, `*` or `?` is a glob pattern to rglob.
-        self.shared = any(p.relative_to(vault) != rel and p.name == rel.name for p in vault.rglob("*.md")
+        self.forms = name_forms(self.name)
+        self.shared = any(p.relative_to(vault) != rel and nfc(p.name) == nfc(rel.name) for p in vault.rglob("*.md")
                           if not any(x.startswith(".") for x in p.relative_to(vault).parts))
         # Every note the vault's links can resolve to — Archived/ included, since links still reach it.
         self.paths = {
-            r.with_suffix("").as_posix()
+            nfc(r.with_suffix("").as_posix())
             for r in (p.relative_to(vault) for p in vault.rglob("*.md"))
             if not any(x.startswith(".") for x in r.parts)
         }
-        self.old_rel = rel.with_suffix("").as_posix()
+        self.old_rel = nfc(rel.with_suffix("").as_posix())
         # Path prefixes that can only mean this note: its own folder, and its workspace root.
-        folders = [str(rel.parent)] + ([str(self.ws)] if self.ws else [])
+        folders = [nfc(str(rel.parent))] + ([nfc(str(self.ws))] if self.ws else [])
         self.prefixes = set()
         for f in folders:
             if f and f != ".":
                 self.prefixes.add((f + "/").lower())
                 self.prefixes.add((f.replace("Projects/", "", 1) + "/").lower())
         self.link = re.compile(
-            r"\[\[((?:[^\[\]|#\n]*/)?)" + re.escape(self.name) + r"(?:\.md)?(?=\]\]|\||\\\||#)",
+            r"\[\[((?:[^\[\]|#\n]*/)?)(?:" + "|".join(map(re.escape, self.forms))
+            + r")(?:\.md)?(?=\]\]|\||\\\||#)",
             re.IGNORECASE,
         )
 
     def named_by(self, target: str) -> list[str]:
-        t = target.lower()
+        t = nfc(target).lower()
         return [p for p in self.paths if p.lower() == t or p.lower().endswith("/" + t)]
 
     def in_workspace(self, rel: Path) -> bool:
@@ -155,11 +169,12 @@ class Matcher:
     def names(self, pre: str, in_ws: bool, conservative: bool = False) -> bool:
         """Does a link written with path prefix `pre`, in a note that is (`in_ws`) or is not in the
         note's workspace, mean this note? Conservative: an ambiguous link counts too."""
+        pre = nfc(pre)
         if pre.lower() in self.prefixes:
             return True
         # Resolve the link the way a viewer does: by the end of the note's path. A
         # `[[Log/x]]` written in another workspace means that workspace's log, not this one.
-        hits = self.named_by(pre + self.name)
+        hits = self.named_by(pre + nfc(self.name))
         if self.old_rel not in hits:
             return False
         return conservative or len(hits) == 1 or in_ws
@@ -171,7 +186,7 @@ class Matcher:
         return any(self.names(m.group(1), in_ws, conservative) for m in self.link.finditer(text))
 
     def supersedes_in(self, text: str) -> bool:
-        return rewrite_supersession(text, self.name, "\0") != text
+        return any(rewrite_supersession(text, form, "\0") != text for form in self.forms)
 
 
 def is_history(rel: Path) -> bool:
@@ -219,7 +234,7 @@ def rename(vault: Path, old: str, new: str, dry_run: bool = False) -> tuple[int,
         raise ValueError(f"target must be a .md file: {new}")
 
     m = Matcher(vault, old)
-    old_name, new_name = src.stem, dst.stem
+    new_name = dst.stem
     new_rel = Path(new).with_suffix("").as_posix()
     new_ref = shortest_ref(new_rel, suffix_counts((m.paths - {m.old_rel}) | {new_rel}))
 
@@ -238,7 +253,8 @@ def rename(vault: Path, old: str, new: str, dry_run: bool = False) -> tuple[int,
 
         out = m.link.sub(sub, text)
         if m.supersession_applies(in_ws):
-            out = rewrite_supersession(out, old_name, new_name)
+            for form in m.forms:
+                out = rewrite_supersession(out, form, new_name)
         if out != text:
             files += 1
             pending.append((p, out))
