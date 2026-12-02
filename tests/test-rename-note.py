@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import os
 import shutil
 import subprocess
 import sys
@@ -316,6 +317,62 @@ try:
     check("[[Cafe2]]" in (uv / "Resources/Menu.md").read_text()
           and "superseded_by: Cafe2" in (uv / "Resources/Old.md").read_text(),
           "and a rename rewrites both", (uv / "Resources/Menu.md").read_text())
+
+    section("Links with whitespace inside the brackets")
+    wv = r_tmp / "ws"
+    write(wv / "Resources/Foo.md", "# foo\n")
+    write(wv / "Resources/Ws.md", "A [[Foo ]], [[ Foo]], [[ Foo |x]], [[Foo \\|cell]], [[ Resources/Foo #h]], [[Foo]].\n")
+    b, _h = rn.referrers(wv, "Resources/Foo.md")
+    check(b == ["Resources/Ws.md"], "a link with a space after [[ or before ]] is found", str(b))
+    rn.rename(wv, "Resources/Foo.md", "Resources/Bar.md")
+    out = (wv / "Resources/Ws.md").read_text()
+    check("Foo" not in out and out.count("[[Bar") == 6 and "|x]]" in out and "\\|cell]]" in out and "#h]]" in out,
+          "a rename rewrites them, keeping the text around the link", out)
+
+    section("referrers: supersedes: written with CRLF or another letter case")
+    cv = r_tmp / "crlf"
+    write(cv / "Resources/Foo.md", "# foo\n")
+    (cv / "Resources").mkdir(exist_ok=True)
+    (cv / "Resources/Crlf.md").write_bytes(b"---\r\nsupersedes: Foo\r\n---\r\n# crlf\r\n")
+    (cv / "Resources/Case.md").write_bytes(b"---\nsupersedes: [other, FOO]\n---\n# case\n")
+    b, _h = rn.referrers(cv, "Resources/Foo.md")
+    check(b == ["Resources/Case.md", "Resources/Crlf.md"], "detection sees CRLF frontmatter and any letter case", str(b))
+    mm = rn.Matcher(cv, "Resources/Foo.md")
+    check(mm.supersedes_in("---\r\nsupersedes: Foo\r\n---\r\n# x\r\n") and mm.supersedes_in("---\nsupersedes: foo\n---\n"),
+          "supersedes_in itself handles raw CRLF text and any letter case")
+    rn.rename(cv, "Resources/Foo.md", "Resources/Baz.md")
+    check((cv / "Resources/Case.md").read_text().count("FOO") == 1,
+          "but a rename's rewrite is unchanged: a differently-cased name is left alone")
+
+    section("Matcher.named_by: the index gives the same answers as a scan")
+    mv = r_tmp / "named"
+    for rel in ("A/x.md", "B/x.md", "A/B/x.md", "A/y.md", "Z.md", "Café/x.md", "a b/X Y.md"):
+        write(mv / rel, "#\n")
+    m = rn.Matcher(mv, "A/x.md")
+    for target in ("x", "X", "A/x", "b/x", "A/B/x", "B/x", "y", "zz", "Z", "Café/x", "cafe\u0301/x", "x y", "a b/x y", "/x", ""):
+        t = rn.nfc(target).lower()
+        scan = [q for q in m.paths if q.lower() == t or q.lower().endswith("/" + t)]
+        check(sorted(m.named_by(target)) == sorted(scan), f"named_by({target!r}) matches the scan", str(m.named_by(target)))
+    check(m.shared is True and rn.Matcher(mv, "Z.md").shared is False, "shared still says whether another note has the name")
+
+    section("notes(): unmanaged folder names compare without regard to letter case")
+    uv2 = r_tmp / "um"
+    write(uv2 / "HouseStyles/T.md", "# t\n")
+    write(uv2 / "Resources/R.md", "# r\n")
+    real_unmanaged = rn.vault_settings.unmanaged
+    try:
+        rn.vault_settings.unmanaged = lambda _v: ("housestyles",)
+        names = sorted(r.as_posix() for _p, r in rn.notes(uv2))
+    finally:
+        rn.vault_settings.unmanaged = real_unmanaged
+    check(names == ["Resources/R.md"], "a folder spelled differently from the setting is still skipped", str(names))
+
+    section("main: an OS or subprocess failure is a one-line refusal")
+    ev = build(r_tmp / "oserr")
+    run = subprocess.run([sys.executable, str(Path(rn.__file__)), "--vault", str(ev), OLD, OLD.replace("use-old-host", "x")],
+                         capture_output=True, text=True, env={**os.environ, "PATH": ""})
+    check(run.returncode == 1 and run.stderr.startswith("rename_note: ") and run.stderr.count("\n") == 1
+          and "Traceback" not in run.stderr, "no git on PATH: exit 1, one line, no traceback", run.stderr)
 
     section("referrers: parity with a rename")
     for name in ("use-old-host", "shared-name"):

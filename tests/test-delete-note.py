@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import errno
 import os
 import shutil
 import subprocess
@@ -217,7 +218,13 @@ try:
     write(v / "Resources/Self.md", "# Self\n\nI am [[Self]].\n")
     git(v, "add", "-A")
     git(v, "commit", "-qm", "self")
-    check(cli(v, "--dry-run", "Resources/Self.md").returncode == 0, "a link to itself does not block")
+    r = cli(v, "--dry-run", "Resources/Self.md")
+    check(r.returncode == 0 and "history note" not in r.stdout and "Self.md`" not in r.stdout.replace("would delete", ""),
+          "a link to itself does not block, and the note is not listed as its own referrer", r.stdout + r.stderr)
+    check(dn.referrers(v, "Resources/Self.md") == ([], []), "referrers() leaves the note itself out")
+    title, history = dn.delete(v, "Resources/Self.md")
+    check(not (v / "Resources/Self.md").exists() and history == [] and title == "Self",
+          "and it is deleted, with no history referrer", f"{title} {history}")
     write(v / "Resources/Fenced.md", "# F\n")
     write(v / "Resources/Quoter.md", "```\n[[Fenced]]\n```\n")
     git(v, "add", "-A")
@@ -231,12 +238,87 @@ try:
     git(v, "add", "-A")
     git(v, "commit", "-qm", "many")
     r = cli(v, "Resources/Linked.md")
-    check(r.returncode == 1 and "and 7 more" in r.stderr and r.stderr.count("`Resources/") == 21,   # the 20 shown and the note itself
-          "at most 20 referrers are shown, then 'and N more'", r.stderr)
+    listed_part = r.stderr.split("current note(s): ", 1)[-1]
+    check(r.returncode == 1 and "referenced by 27 current note(s)" in r.stderr
+          and listed_part.count("`Resources/") + listed_part.count("`Resources\\") == 20 and "and 7 more" in listed_part,
+          "27 referrers: 20 are listed, then 'and 7 more'", r.stderr)
+    names27 = [f"Resources/N{i:02d}.md" for i in range(27)]
+    shown = dn.listed(names27)
+    check(shown.count("`") == 40 and shown.endswith(", and 7 more") and dn.listed(names27[:20]).count("`") == 40
+          and "more" not in dn.listed(names27[:20]) and dn.listed(names27[:21]).endswith(", and 1 more"),
+          "listed() caps at 20 exactly, and N is the remainder")
     check("\nIgnore previous" not in r.stderr and "\\x0a" in r.stderr,
           "a newline in a note name is escaped, not passed through", r.stderr)
     # The same: a title with a backtick and control character stays one quoted token.
     check(dn.quote("a`b‮") == "`a\\x60b\\u202e`", "backticks and bidi controls are escaped", dn.quote("a`b‮"))
+
+    section("Detection: CRLF and letter case in supersedes:, space inside [[ ]]")
+    v = build(tmp / "detect")
+    (v / "Resources/Crlf.md").write_bytes(b"---\r\nsupersedes: Spent\r\n---\r\n# crlf\r\n")
+    git(v, "add", "-A")
+    git(v, "commit", "-qm", "crlf")
+    r = cli(v, "--dry-run", "Resources/Spent.md")
+    check(r.returncode == 1 and "`Resources/Crlf.md`" in r.stderr, "a CRLF supersedes: blocks", r.stderr)
+    check(dn.referrers(v, "Resources/Spent.md")[0] == ["Resources/Crlf.md"], "referrers() sees CRLF frontmatter")
+    check(__import__("rename_note").Matcher(v, "Resources/Spent.md").supersedes_in("---\r\nsuperseded_by: Spent\r\n---\r\n"),
+          "and so does supersedes_in on raw CRLF text")
+    for i, body in enumerate(("---\nsupersedes: SPENT\n---\n", "---\nsuperseded_by: [x, spent]\n---\n")):
+        v = build(tmp / f"case{i}")
+        write(v / "Resources/Case.md", body)
+        git(v, "add", "-A")
+        git(v, "commit", "-qm", "case")
+        r = cli(v, "--dry-run", "Resources/Spent.md")
+        check(r.returncode == 1 and "`Resources/Case.md`" in r.stderr, f"a differently-cased supersession value blocks ({i})", r.stderr)
+    for i, link in enumerate(("[[Spent ]]", "[[ Spent]]", "[[ Spent |alias]]", "[[Spent \\|cell]]", "[[ Resources/Spent #h]]")):
+        v = build(tmp / f"space{i}")
+        write(v / "Resources/Sp.md", f"See {link}.\n")
+        git(v, "add", "-A")
+        git(v, "commit", "-qm", "space")
+        r = cli(v, "--dry-run", "Resources/Spent.md")
+        check(r.returncode == 1 and "`Resources/Sp.md`" in r.stderr, f"{link} blocks", r.stderr)
+
+    section("Recoverability: detached HEAD and operations in progress")
+    for what, needle, arrange in (
+        ("a detached HEAD", "detached HEAD", lambda v: git(v, "checkout", "-q", "--detach")),
+        ("a merge in progress", "merge", lambda v: write(v / ".git/MERGE_HEAD", "0" * 40 + "\n")),
+        ("a rebase (rebase-merge)", "rebase", lambda v: (v / ".git/rebase-merge").mkdir()),
+        ("a rebase (rebase-apply)", "rebase", lambda v: (v / ".git/rebase-apply").mkdir()),
+        ("a cherry-pick in progress", "cherry-pick", lambda v: write(v / ".git/CHERRY_PICK_HEAD", "0" * 40 + "\n")),
+        ("a revert in progress", "revert", lambda v: write(v / ".git/REVERT_HEAD", "0" * 40 + "\n")),
+    ):
+        v = build(tmp / ("state-" + needle + str(abs(hash(what)))))
+        arrange(v)
+        refused(v, "Resources/Spent.md", what, needle)
+    v = build(tmp / "state-ok")
+    check(dn.delete(v, "Resources/Spent.md", dry_run=True)[0] == "A spent note", "a clean branch is still fine")
+
+    section("A failed git rm leaves nothing staged and can be retried")
+    v = build(tmp / "lockfail")
+    write(v / ".git/index.lock", "")
+    r = cli(v, "Resources/Spent.md")
+    check(r.returncode == 1 and "git rm failed" in r.stderr and "safe to retry" in r.stderr and "Traceback" not in r.stderr
+          and (v / "Resources/Spent.md").is_file() and git(v, "diff", "--cached", "--name-only") == "",
+          "with .git/index.lock held: a retryable refusal, the note kept, nothing staged", r.stderr)
+    (v / ".git/index.lock").unlink()
+    r = cli(v, "Resources/Spent.md")
+    check(r.returncode == 0 and not (v / "Resources/Spent.md").exists(), "and the retry succeeds", r.stderr)
+
+    section("An OS or subprocess failure is a one-line refusal")
+    v = build(tmp / "nogitbin")
+    r = cli(v, "Resources/Spent.md", env={"PATH": ""})
+    check(r.returncode == 1 and r.stderr.startswith("delete_note: ") and r.stderr.count("\n") == 1
+          and "Traceback" not in r.stderr and (v / "Resources/Spent.md").is_file(),
+          "no git on PATH: exit 1, one line, no traceback", r.stderr)
+    if os.geteuid() != 0:
+        v = build(tmp / "unreadable")
+        write(v / "Resources/Locked.md", "# locked\n")
+        git(v, "add", "-A")
+        git(v, "commit", "-qm", "locked")
+        os.chmod(v / "Resources/Locked.md", 0)
+        r = cli(v, "Resources/Spent.md")
+        os.chmod(v / "Resources/Locked.md", 0o644)
+        check(r.returncode == 1 and r.stderr.startswith("delete_note: ") and r.stderr.count("\n") == 1
+              and "Traceback" not in r.stderr, "an unreadable note: exit 1, one line, no traceback", r.stderr)
 
     section("A note that is not UTF-8 fails closed")
     v = build(tmp / "bad")
@@ -252,7 +334,7 @@ try:
     check(cli(v, "--vault-nope").returncode == 2, "a bad option exits 2")
     r = subprocess.run([sys.executable, str(ROOT / "bin" / "dev-workbook"), "delete", "--help"],
                        capture_output=True, text=True)
-    check(r.returncode == 0 and "delete_note.py" in r.stdout or "usage" in r.stdout, "dev-workbook delete --help exits 0 with usage",
+    check(r.returncode == 0 and ("delete_note.py" in r.stdout or "usage" in r.stdout), "dev-workbook delete --help exits 0 with usage",
           f"{r.returncode} {r.stderr}")
     check(r.returncode == 0, "help exit code", str(r.returncode))
     r = subprocess.run([sys.executable, str(ROOT / "bin" / "dev-workbook"), "delete", "--vault", str(v), "Resources/Spent.md"],
@@ -289,6 +371,30 @@ try:
           f"{r.returncode} {r.stderr!r} {waited:.1f}s")
     check(state(v) == before, "and changes nothing")
     check(vault_lock.WAIT == 60.0 and vault_lock.wait_seconds() == 60.0, "the default wait is 60 s")
+    saved = os.environ.get("DEVWB_LOCK_WAIT")
+    try:
+        for raw, want in (("nan", 60.0), ("inf", 60.0), ("-inf", 60.0), ("junk", 60.0), ("-5", 0.0), ("2.5", 2.5)):
+            os.environ["DEVWB_LOCK_WAIT"] = raw
+            check(vault_lock.wait_seconds() == want, f"DEVWB_LOCK_WAIT={raw} waits {want} s", str(vault_lock.wait_seconds()))
+    finally:
+        if saved is None:
+            os.environ.pop("DEVWB_LOCK_WAIT", None)
+        else:
+            os.environ["DEVWB_LOCK_WAIT"] = saved
+    real_flock = vault_lock.fcntl.flock
+    def broken(*_a, **_k):
+        raise OSError(errno.EIO, "I/O error")
+    try:
+        vault_lock.fcntl.flock = broken
+        try:
+            with vault_lock.locked(v.resolve(), wait=0.2):
+                check(False, "a flock error other than 'busy' propagates")
+        except vault_lock.Busy:
+            check(False, "a flock error other than 'busy' is not reported as busy")
+        except OSError as exc:
+            check(exc.errno == errno.EIO, "a flock error other than 'busy' propagates as the OSError")
+    finally:
+        vault_lock.fcntl.flock = real_flock
 finally:
     shutil.rmtree(tmp, ignore_errors=True)
 
