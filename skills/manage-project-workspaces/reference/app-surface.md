@@ -11,6 +11,8 @@ The Claude desktop app reads this through the `guide` tool, called with no argum
 | A read: `dev-workbook brief` | `workspace_brief` |
 | Read a note (`sed`, `grep`, `cat`, Read) | `read_note` |
 | Write or edit a note (Write, Edit, `cat >>`, `sed -i`) | `read_note`, then `write_note` with the `version` it returned. Use `version: null` only for a new note |
+| `dev-workbook rename OLD NEW` | `rename_note`, with `dry_run: true` first to show the user what it would rewrite, then for real once they confirm. Not for logs, indexes, a workspace's Overview or moving a note out of `Projects/` |
+| `git rm` a note, or "delete this note" | `delete_note`, only for a note under `Resources/` that is genuinely spent: `dry_run: true` first, show the user the title and what links to it, confirm, then run it for real. Refused while a current note links to it: fix those links with `write_note` first. Condense instead when unsure |
 | `dev-workbook closeout` with JSON on stdin | `closeout`, with the same JSON as `request` |
 | `dev-workbook ref <skill>/<path>` or a link to a reference file | `guide` with `path`, and `section` for one `##` section |
 | `git` pull, commit or push, `sync=self`, `--commit` | Nothing: the server pulls before vault work and pushes after writes |
@@ -24,7 +26,7 @@ The Claude desktop app reads this through the `guide` tool, called with no argum
 
 ## What the app can't do
 
-- **Needs a coding agent:** scaffolding a repo workspace, ingesting a repo's docs, condensing the vault, summarizing a contribution, and renaming or deleting notes. Say so in one line and suggest a coding-agent session.
+- **Needs a coding agent:** scaffolding a repo workspace, ingesting a repo's docs, condensing the vault, and summarizing a contribution. Deleting is limited to notes under `Resources/`: never a workspace, contribution or root note. Say so in one line and suggest a coding-agent session.
 - **Refusals are rules, not glitches.** A refused write names the rule it broke. Follow it, for example by reading the note again or using `closeout`; never try another path to get around it.
 
 ## Report the sync
