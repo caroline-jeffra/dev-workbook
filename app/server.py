@@ -428,6 +428,43 @@ def rename_note(args: dict) -> dict:
     return out
 
 
+def committed(v: Path, rel: str) -> bool:
+    """git tracks the note and it has no staged or unstaged changes."""
+    return git_out(v, "--literal-pathspecs", "ls-files", "--error-unmatch", "--", rel) is not None \
+        and git_out(v, "--literal-pathspecs", "status", "--porcelain", "--untracked-files=no", "--", rel) == ""
+
+
+def delete_note(args: dict) -> dict:
+    v = vault()
+    norm, _target = note_path(v, args.get("path"))
+    parts = PurePosixPath(norm).parts
+    if parts[0] != "Resources" or len(parts) < 2:
+        raise ToolError(f"'{norm}' is not under Resources/: the app deletes only Resources/ notes. Workspace "
+                        "and contribution notes are never deleted; to remove other notes, use a coding agent")
+    dry = args.get("dry_run") is True
+    writable(v)
+    if norm in SYNC.written:
+        if dry:
+            return {"path": norm, "said": f"would sync the vault first ('{norm}' was written in this session and "
+                                          "is not committed yet), then delete it; run without dry_run to do so"}
+        state = SYNC.end_now(v)         # outside VaultLock: the sync takes it
+        if not committed(v, norm):
+            raise ToolError(f"'{norm}' is not committed yet, so it cannot be deleted: {state}")
+    with VaultLock(v):
+        r = cli("delete", "--vault", str(v), *(["--dry-run"] if dry else []), norm,
+                on_timeout=f"; the deletion may be staged: undo it with "
+                           f"`git restore --staged --worktree -- {shlex.quote(norm)}` in the vault")
+    if r.returncode != 0:
+        err = (r.stderr or r.stdout).strip() or f"delete failed (exit {r.returncode})"
+        if "uncommitted changes" in err:
+            err += " (a note edited by hand, or written in another session, is refused until it is synced)"
+        raise ToolError(err)
+    out = {"path": norm, "said": r.stdout.strip()}
+    if not dry:
+        out["sync"] = SYNC.wrote(v)
+    return out
+
+
 REQUEST_SCHEMA = {
     "type": "object",
     "properties": {
@@ -655,6 +692,16 @@ TOOLS: dict[str, tuple[Tool, str, dict, list[str]]] = {
                      "new_path": {"type": "string", "description": "Its new vault-relative path, ending in .md."},
                      "dry_run": {"type": "boolean", "description": "true: change nothing, say what would be rewritten."}},
                     ["path", "new_path"]),
+    "delete_note": (delete_note,
+                    "Delete one note under Resources/, only when the user asked and it is genuinely "
+                    "spent: condense it instead when unsure. One note per call. Run it with dry_run "
+                    "first and show the user the title and what links to it, confirm, then run it for "
+                    "real. Refused while any current note still links to it (fix those links with "
+                    "write_note first) or when it has uncommitted changes. The deletion is recoverable "
+                    "from the vault's git history; the result gives the command. Syncing is automatic.",
+                    {"path": {"type": "string", "description": "Vault-relative path under Resources/, ending in .md."},
+                     "dry_run": {"type": "boolean", "description": "true: change nothing, say what would happen."}},
+                    ["path"]),
     "create_workspace": (create_workspace,
                          "Create a topic workspace: one for a subject or project with no code repo, so "
                          "chats about it share one durable record (Overview, Next up, log, notes). Only "

@@ -580,6 +580,126 @@ r = session([INIT, call(1, "rename_note", path="Resources/Note.md", new_path="Re
 check(r[1]["result"]["isError"] and "99.0.0" in text(r[1]) and (v9 / "Resources/Note.md").exists(),
       "a vault claimed by a newer plugin refuses renames", text(r[1]))
 
+section("delete_note")
+
+
+def git_vault(name: str) -> tuple[Path, Path]:
+    """A committed vault with a bare remote, as the real sync sees it."""
+    gv = make_vault(name)
+    (gv / "TasksArchive.md").write_text("# Tasks Archive\n")
+    (gv / "Home.md").write_text("# Home\n")
+    (gv / "Resources.md").write_text("# a root note named like the folder\n")
+    (gv / "Resources" / "Spent.md").write_text("---\ntype: note\n---\n\n# A spent note\n")
+    (gv / "Resources" / "Linked.md").write_text("# Linked\n")
+    (gv / "Resources" / "Ref.md").write_text("See [[Linked]].\n")
+    (gv / "Contributions").mkdir()
+    (gv / "Contributions" / "C.md").write_text("# C\n")
+    remote_ = TMP / f"{name}-remote.git"
+    subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(remote_)], check=True)
+    for cmd in (["init", "-q", "-b", "main"], ["add", "-A"], ["commit", "-qm", "init"],
+                ["remote", "add", "origin", str(remote_)], ["push", "-qu", "origin", "main"]):
+        subprocess.run(["git", "-C", str(gv), *cmd], check=True, env={**os.environ, **BASE_ENV})
+    return gv, remote_
+
+
+def gitq(gv: Path, *args: str) -> str:
+    return subprocess.run(["git", "-C", str(gv), *args], capture_output=True, text=True, env={**os.environ, **BASE_ENV}).stdout
+
+
+v, remote = git_vault("del-ok")
+c = Client({**vault_env(v), "DEVWB_APP_IDLE_MINUTES": "10"})
+r1 = c.ask(call(1, "delete_note", path="Resources/Spent.md", dry_run=True))
+check(not r1["result"]["isError"] and "sync" not in payload(r1) and "would delete" in payload(r1)["said"]
+      and "`A spent note`" in payload(r1)["said"] and (v / "Resources/Spent.md").is_file(),
+      "a dry run names the title, deletes nothing and has no sync", text(r1))
+r2 = c.ask(call(2, "delete_note", path="Resources/Spent.md"))
+d = payload(r2)
+check(not r2["result"]["isError"] and not (v / "Resources/Spent.md").exists()
+      and "D  Resources/Spent.md" in gitq(v, "status", "--porcelain")
+      and "git log --diff-filter=D -- Resources/Spent.md" in d["said"] and "git checkout <sha>^" in d["said"]
+      and d["sync"].startswith("pending"),
+      "a delete is staged, reports the recovery command and a pending sync", text(r2))
+c.close()
+check("Resources/Spent.md" in gitq(v, "log", "--diff-filter=D", "--name-only", "--format=%s"),
+      "the next sync commits the deletion", gitq(v, "log", "--stat", "-3"))
+sha = gitq(v, "log", "--diff-filter=D", "--format=%H", "--", "Resources/Spent.md").split()[0]
+subprocess.run(["git", "-C", str(v), "checkout", sha + "^", "--", "Resources/Spent.md"], check=True)
+check((v / "Resources/Spent.md").read_text().startswith("---\ntype: note"), "and the note comes back with the printed recovery commands")
+
+v, remote = git_vault("del-new")
+c = Client({**vault_env(v), "DEVWB_APP_IDLE_MINUTES": "10"})
+c.ask(call(1, "write_note", path="Resources/Temp.md", content="# Temp\n", version=None))
+r2 = c.ask(call(2, "delete_note", path="Resources/Temp.md"))
+check(not r2["result"]["isError"] and not (v / "Resources/Temp.md").exists(),
+      "a note written earlier in the chat can be deleted: the pending sync runs first", text(r2))
+c.close()
+log_ = gitq(v, "log", "--name-status", "--format=%s", "--", "Resources/Temp.md")
+check("A\tResources/Temp.md" in log_ and "D\tResources/Temp.md" in log_, "the sync commits its creation, then its deletion", log_)
+
+v, env = sync_env("del-dry")
+log = Path(env.pop("_log"))
+subprocess.run(["git", "-C", str(v), "init", "-q", "-b", "main"], check=True)
+c = Client({**env, "DEVWB_APP_IDLE_MINUTES": "10"})
+c.ask(call(1, "write_note", path="Resources/Temp.md", content="# Temp\n", version=None))
+r2 = c.ask(call(2, "delete_note", path="Resources/Temp.md", dry_run=True))
+check(not r2["result"]["isError"] and "would sync" in payload(r2)["said"] and "sync" not in payload(r2)
+      and ends(log) == 0 and (v / "Resources/Temp.md").is_file(),
+      "a dry run on an app-written note says it would sync first, and does not", text(r2))
+r3 = c.ask(call(3, "delete_note", path="Resources/Temp.md"))
+check(r3["result"]["isError"] and "not committed" in text(r3) and "changes are not committed" in text(r3)
+      and ends(log) == 1 and (v / "Resources/Temp.md").is_file(),
+      "when the sync leaves the note uncommitted, the delete refuses with the sync's reason", text(r3))
+c.close()
+
+v, remote = git_vault("del-refuse")
+many = [call(1, "delete_note", path="Resources/Spent.md"),
+        call(2, "delete_note", path="Resources/Fresh.md"),
+        call(3, "delete_note", path="Projects/Alpha/Overview.md"),
+        call(4, "delete_note", path="resources/Linked.md"),
+        call(5, "delete_note", path="Resources.md"),
+        call(6, "delete_note", path="Contributions/C.md"),
+        call(7, "delete_note", path="Home.md"),
+        call(8, "delete_note", path="Resources/Linked.md"),
+        call(9, "delete_note", path="Resources/Nope.md"),
+        call(10, "delete_note", path="Resources/Linked.txt"),
+        call(11, "delete_note", path="../Out.md"),
+        call(12, "delete_note")]
+c = Client({**vault_env(v), "DEVWB_APP_IDLE_MINUTES": "10"})
+c.ask(call(0, "read_note", path="Resources/Note.md"))     # the session-start sync commits leftovers: let it run first
+(v / "Resources" / "Spent.md").write_text("# edited by hand\n")
+(v / "Resources" / "Fresh.md").write_text("# from another session\n")
+r = {i + 1: c.ask(m) for i, m in enumerate(many)}
+c.close()
+check(r[1]["result"]["isError"] and "uncommitted changes" in text(r[1]) and "by hand" in text(r[1]),
+      "a hand-modified note is refused as uncommitted, the cause named", text(r[1]))
+check(r[2]["result"]["isError"] and "not tracked" in text(r[2]), "a note another session left untracked is refused", text(r[2]))
+for i, what in ((3, "a workspace note"), (4, "resources/ in the wrong case"), (5, "a root Resources.md"),
+                (6, "a contribution"), (7, "Home.md")):
+    check(r[i]["result"]["isError"] and "Resources/" in text(r[i]), f"delete_note refuses {what}, saying why", text(r[i]))
+check(r[8]["result"]["isError"] and "`Resources/Ref.md`" in text(r[8]) and (v / "Resources/Linked.md").is_file(),
+      "a note a current note links to is refused, with the referrer listed", text(r[8]))
+for i, what in ((9, "a missing note"), (10, "a non-markdown path"), (11, "a path leaving the vault"), (12, "no path")):
+    check(r[i]["result"]["isError"], f"delete_note refuses {what}", text(r[i]))
+check(not any(ln.startswith("D ") for ln in gitq(v, "status", "--porcelain").splitlines()),
+      "no refusal staged a deletion", gitq(v, "status", "--porcelain"))
+
+v = make_vault("del-nogit")
+r = session([INIT, call(1, "delete_note", path="Resources/Note.md")], env=vault_env(v))
+check(r[1]["result"]["isError"] and "not a git repository" in text(r[1]) and (v / "Resources/Note.md").is_file(),
+      "a vault that is not a git repository refuses deletes", text(r[1]))
+v9 = make_vault("del-newer")
+(v9 / "Projects" / ".dev-workbook-version").write_text("99.0.0\n")
+r = session([INIT, call(1, "delete_note", path="Resources/Note.md")], env=vault_env(v9))
+check(r[1]["result"]["isError"] and "99.0.0" in text(r[1]) and (v9 / "Resources/Note.md").exists(),
+      "a vault claimed by a newer plugin refuses deletes", text(r[1]))
+r = session([INIT, call(1, "delete_note", path="Resources/Note.md")], env=vault_env(TMP / "unconsented"))
+check(r[1]["result"]["isError"], "a vault never set up for dev-workbook refuses deletes", text(r[1]))
+tools_now = {t["name"]: t for t in session([INIT, req(1, "tools/list")])[1]["result"]["tools"]}
+check({"rename_note", "delete_note"} <= set(tools_now)
+      and all("confirm" in tools_now[t]["description"] for t in ("rename_note", "delete_note"))
+      and all("dry_run" in tools_now[t]["inputSchema"]["properties"] for t in ("rename_note", "delete_note")),
+      "both tools are listed, with a dry_run option and the confirm-first rule in their descriptions")
+
 section("closeout pushes at once (real hooks, bare remote)")
 v = make_vault("push")
 (v / "TasksArchive.md").write_text("# Tasks Archive\n")
