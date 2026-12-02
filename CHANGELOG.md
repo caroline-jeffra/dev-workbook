@@ -17,7 +17,7 @@ are minor.
 ### Added
 
 - **`dev-workbook delete [--vault P] [--dry-run] PATH`** deletes one note with `git rm`, or refuses with a reason and changes nothing. It refuses paths outside the vault, anything under `Projects/` or `Contributions/`, unmanaged folders, the root `Home.md`, `TasksArchive.md` and `WorkPlanning.md`, an unversioned vault, and a note git does not track or that has uncommitted changes. It also refuses a note that current-state notes still link to or name in `supersedes:` / `superseded_by:`, and lists them. Links from history notes (`Log/`, `ProgressLog.md`, `TasksArchive.md`, `Archived/`) do not block and are listed after a successful delete. Links from unmanaged folders are not checked.
-- **App tools `rename_note` and `delete_note`.** The Claude desktop app can now rename or move a note, rewriting its links, and delete a spent note under `Resources/`. Both take `dry_run`, follow the write rules, and ask the model to confirm with the user first. A delete rides the next sync commit, and its result gives the command that restores the note.
+- **App tools `rename_note` and `delete_note`.** The Claude desktop app can now rename or move a note, rewriting its links, and delete a spent note under `Resources/`. Both take `dry_run`, follow the write rules, and ask the model to confirm with the user first. A delete rides the next sync commit, and its result gives the command that restores the note. Rename never moves a note out of `Projects/` or `Contributions/`, and never renames a root file, so a rename can't route around the never-delete rules. Link matching treats composed and decomposed Unicode spellings of a name as the same note.
 
 ### Changed
 

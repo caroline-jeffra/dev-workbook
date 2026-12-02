@@ -166,7 +166,7 @@ The extension is a local server that runs on your computer, using the vault set 
 | `create_workspace` | A new topic workspace, after the chat confirms its name with you. Repo workspaces are still created from a coding agent |
 | `workspace_brief` | The same read as `dev-workbook brief` |
 | `read_note`, `write_note` | Read a note, then rewrite it. A write is refused if the note changed after it was read, and it can't touch logs, generated indexes, unmanaged folders, `.git` or anything outside the folders the session-end commit publishes |
-| `rename_note` | Renames or moves a note and rewrites every link to it, like `dev-workbook rename`. It confirms with you first (a `dry_run` shows the effect) and follows the write rules: no logs, generated indexes, unmanaged folders or workspace Overview, and never out of `Projects/` |
+| `rename_note` | Renames or moves a note and rewrites every link to it, like `dev-workbook rename`. It confirms with you first (a `dry_run` shows the effect) and follows the write rules: no logs, generated indexes, unmanaged folders, workspace Overview or root files, and never out of `Projects/` or `Contributions/` |
 | `delete_note` | Deletes one spent note under `Resources/` with `git rm`, after a `dry_run` and your confirmation. It refuses while a current note links to it. The deletion rides the next sync commit, and the result gives the command that restores the note |
 | `closeout` | The same as `dev-workbook closeout`, then a commit and push straight away. It reports whether the push worked |
 | `guide` | The skills' text, opening with how their shell steps map onto these tools |

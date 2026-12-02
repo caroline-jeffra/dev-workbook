@@ -206,7 +206,7 @@ def read_note(args: dict) -> dict:
 
 # Rewritten by the session-end maintenance; an edit would be lost.
 GENERATED = {"topicindex.md", "ticketsindex.md", "threadsindex.md", "decisionsindex.md"}
-LOCK_STALE = 120          # seconds before another process's lock counts as abandoned
+LOCK_STALE = 300          # seconds before another process's lock counts as abandoned: above CLI_TIMEOUT
 LOCK_WAIT = 30
 
 
@@ -407,10 +407,13 @@ def rename_note(args: dict) -> dict:
     sparts, dparts = PurePosixPath(src).parts, PurePosixPath(dst).parts
     if len(sparts) == 3 and sparts[0].casefold() == "projects" and sparts[2].casefold() == "overview.md":
         raise ToolError(f"'{src}' is a workspace's Overview: it is never renamed")
-    if sparts[0].casefold() == "projects" and dparts[0].casefold() != "projects":
-        raise ToolError(f"'{src}' is a workspace note: it is never moved out of Projects/ (that would bypass "
-                        "the rule that workspace notes are not deleted)")
-    if dparts[0] == "Projects" and len(dparts) >= 3 and not workspace_exists(v, dparts[1]):
+    if len(sparts) == 1 or len(dparts) == 1:
+        raise ToolError(f"'{src if len(sparts) == 1 else dst}' is a vault root file: root files are never renamed "
+                        "or created by a rename")
+    if sparts[0].casefold() in ("projects", "contributions") and sparts[0].casefold() != dparts[0].casefold():
+        raise ToolError(f"'{src}' would leave {sparts[0]}/: a rename never moves a workspace or contribution note "
+                        "to another top-level folder (that would bypass the rule that they are never deleted)")
+    if dparts[0].casefold() == "projects" and len(dparts) >= 3 and not workspace_exists(v, dparts[1]):
         raise ToolError(f"'{dst}' is in Projects/{dparts[1]}, which is not an existing workspace "
                         "(check list_workspaces for the exact name)")
     dry = args.get("dry_run") is True
@@ -424,6 +427,7 @@ def rename_note(args: dict) -> dict:
         raise ToolError((r.stderr or r.stdout).strip() or f"rename failed (exit {r.returncode})")
     out = {"from": src, "to": dst, "said": r.stdout.strip()}
     if not dry:
+        SYNC.written.discard(src)
         out["sync"] = SYNC.wrote(v, dst)
     return out
 
@@ -443,10 +447,12 @@ def delete_note(args: dict) -> dict:
                         "and contribution notes are never deleted; to remove other notes, use a coding agent")
     dry = args.get("dry_run") is True
     writable(v)
-    if norm in SYNC.written:
+    # Uncommitted because of this server's own unsynced writes: the note itself, or links a rename
+    # rewrote in it. A sync commits them; hand edits it sweeps in would be committed by the idle sync anyway.
+    if norm in SYNC.written or (SYNC.pending and not committed(v, norm)):
         if dry:
-            return {"path": norm, "said": f"would sync the vault first ('{norm}' was written in this session and "
-                                          "is not committed yet), then delete it; run without dry_run to do so"}
+            return {"path": norm, "said": f"would sync the vault first ('{norm}' has changes from this session "
+                                          "that are not committed yet), then delete it; run without dry_run to do so"}
         state = SYNC.end_now(v)         # outside VaultLock: the sync takes it
         if not committed(v, norm):
             raise ToolError(f"'{norm}' is not committed yet, so it cannot be deleted: {state}")
@@ -615,7 +621,9 @@ class Sync:
             state = push_state(v, said)
             if not ok and state == "pushed":
                 state = f"pushed, with a warning: {said}"
-            if "changes are not committed" not in state:
+            if "changes are not committed" in state:
+                self.pending = True     # retried on the next call (before_call reschedules) or at quit
+            else:
                 self.written.clear()
             if state != "pushed":
                 self.notes.append(f"Vault sync: {state}")
@@ -686,7 +694,7 @@ TOOLS: dict[str, tuple[Tool, str, dict, list[str]]] = {
                     "vault-wide. The user must have asked for it: use dry_run first to show what it "
                     "would rewrite, confirm with the user, then run it for real. Same folders as "
                     "write_note; never a log, ProgressLog.md, TasksArchive.md, a generated index or "
-                    "a workspace's Overview, and never out of Projects/; a new Projects/<Name>/ path "
+                    "a workspace's Overview or a root file, and never out of Projects/ or Contributions/; a new Projects/<Name>/ path "
                     "needs an existing workspace. Syncing is automatic.",
                     {"path": {"type": "string", "description": "The note's current vault-relative path, ending in .md."},
                      "new_path": {"type": "string", "description": "Its new vault-relative path, ending in .md."},

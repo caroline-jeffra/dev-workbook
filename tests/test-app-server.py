@@ -506,6 +506,9 @@ v = make_vault("rename")
 (v / "TasksArchive.md").write_text("# Tasks Archive\n")
 (v / ".dev-workbook.json").write_text('{"unmanaged": ["HouseStyles"]}')
 (v / "HouseStyles").mkdir()
+(v / "Home.md").write_text("# Home\n")
+(v / "Contributions").mkdir()
+(v / "Contributions" / "C.md").write_text("# C\n")
 (v / "Resources" / "Ref.md").write_text("See [[Note]] and [[Note|the note]].\n")
 (v / "Projects" / "Alpha" / "Notes").mkdir()
 (v / "Projects" / "Alpha" / "Notes" / "Tile.md").write_text("# Tile\n")
@@ -533,7 +536,11 @@ r = session([INIT,
              call(13, "rename_note", path="Resources/Note.md", new_path="../Out.md"),
              call(14, "rename_note", path="Resources/Note.md"),
              call(15, "rename_note", path="Resources/Missing.md", new_path="Resources/Other.md"),
-             call(16, "rename_note", path="Resources/Note.md", new_path="Resources/Ref.md")], env=vault_env(v))
+             call(16, "rename_note", path="Resources/Note.md", new_path="Resources/Ref.md"),
+             call(17, "rename_note", path="Contributions/C.md", new_path="Resources/C.md"),
+             call(18, "rename_note", path="Home.md", new_path="Resources/H.md"),
+             call(19, "rename_note", path="Resources/Note.md", new_path="Home.md"),
+             call(20, "rename_note", path="Resources/Note.md", new_path="projects/Nowhere/Note.md")], env=vault_env(v))
 dry = payload(r[1])
 check("sync" not in dry and dry["from"] == "Resources/Note.md" and dry["to"] == "Resources/Renamed.md"
       and "would rewrite 2 link(s)" in dry["said"], "a dry run reports what it would rewrite, with no sync", str(dry))
@@ -545,6 +552,12 @@ for i, what in ((2, "a Log note as the source"), (3, "a Log note as the destinat
                 (11, "a non-markdown destination"), (12, "ProgressLog.md as the source"), (13, "a path leaving the vault"),
                 (14, "a missing new_path"), (15, "a missing note"), (16, "an existing destination")):
     check(r[i]["result"]["isError"], f"rename_note refuses {what}", text(r[i]))
+for i, what, says in ((10, "a move out of Projects/", "top-level folder"),
+                      (17, "a contribution moved to Resources/", "top-level folder"),
+                      (18, "a root file as the source", "root file"),
+                      (19, "a root file as the destination", "root file"),
+                      (20, "a lower-case projects/ destination", "outside the folders")):
+    check(r[i]["result"]["isError"] and says in text(r[i]), f"rename_note refuses {what}, saying why", text(r[i]))
 check(before == tree(v), "no refusal changed a file")
 
 r = session([INIT, call(1, "rename_note", path="Resources/Note.md", new_path="Projects/Alpha/Notes/Note.md"),
@@ -635,6 +648,14 @@ check(not r2["result"]["isError"] and not (v / "Resources/Temp.md").exists(),
 c.close()
 log_ = gitq(v, "log", "--name-status", "--format=%s", "--", "Resources/Temp.md")
 check("A\tResources/Temp.md" in log_ and "D\tResources/Temp.md" in log_, "the sync commits its creation, then its deletion", log_)
+
+v, remote = git_vault("del-after-rename")
+c = Client({**vault_env(v), "DEVWB_APP_IDLE_MINUTES": "10"})
+r1 = c.ask(call(1, "rename_note", path="Resources/Linked.md", new_path="Resources/Linked2.md"))
+r2 = c.ask(call(2, "delete_note", path="Resources/Ref.md"))
+check(not r1["result"]["isError"] and not r2["result"]["isError"] and not (v / "Resources/Ref.md").exists(),
+      "a note whose links a rename just rewrote can be deleted: the pending sync runs first", text(r1) + text(r2))
+c.close()
 
 v, env = sync_env("del-dry")
 log = Path(env.pop("_log"))
