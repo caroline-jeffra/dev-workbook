@@ -87,7 +87,7 @@ mkdir -p ~/.local/bin && ln -s ~/code/dev-workbook/bin/dev-workbook ~/code/dev-w
 ```
 
 The last line puts the `dev-workbook` command, and its short alias `devwb`, on your PATH. Skills run the plugin's tools (lint,
-rename, maintain, hours) through it, and a skill installed outside the plugin has no other way to
+rename, delete, maintain, hours) through it, and a skill installed outside the plugin has no other way to
 find them. `dev-workbook --help` lists its commands.
 
 > [!warning]
@@ -166,6 +166,8 @@ The extension is a local server that runs on your computer, using the vault set 
 | `create_workspace` | A new topic workspace, after the chat confirms its name with you. Repo workspaces are still created from a coding agent |
 | `workspace_brief` | The same read as `dev-workbook brief` |
 | `read_note`, `write_note` | Read a note, then rewrite it. A write is refused if the note changed after it was read, and it can't touch logs, generated indexes, unmanaged folders, `.git` or anything outside the folders the session-end commit publishes |
+| `rename_note` | Renames or moves a note and rewrites every link to it, like `dev-workbook rename`. It confirms with you first (a `dry_run` shows the effect) and follows the write rules: no logs, generated indexes, unmanaged folders or workspace Overview, and never out of `Projects/` |
+| `delete_note` | Deletes one spent note under `Resources/` with `git rm`, after a `dry_run` and your confirmation. It refuses while a current note links to it. The deletion rides the next sync commit, and the result gives the command that restores the note |
 | `closeout` | The same as `dev-workbook closeout`, then a commit and push straight away. It reports whether the push worked |
 | `guide` | The skills' text, opening with how their shell steps map onto these tools |
 
@@ -275,7 +277,7 @@ Each type has a template, a naming pattern and — for the short types — a wor
 
 `dev-workbook tokens` measures what the plugin costs in context per session (skill text, descriptions, reference and vault reads, hook output), grouped by plugin version, from your local transcripts; it prints sizes and counts only, never transcript text.
 
-`dev-workbook lint` reports every note that breaks the contract, without changing anything; `condense-vault` works through the findings. Renames go through `dev-workbook rename`, which moves a note and rewrites every link and supersession reference to it; `dev-workbook qualify` rewrites ambiguous links to log days and structural files with their workspace path.
+`dev-workbook lint` reports every note that breaks the contract, without changing anything; `condense-vault` works through the findings. Renames go through `dev-workbook rename`, which moves a note and rewrites every link and supersession reference to it; `dev-workbook delete [--dry-run] PATH` deletes one note with `git rm`, or refuses and says why: never under `Projects/` or `Contributions/`, never a folder listed as unmanaged or the root `Home.md`, `TasksArchive.md` and `WorkPlanning.md`, never in a vault without git history, and never a note that is untracked or has uncommitted changes, since its content would not be recoverable. It also refuses while a current note still links to it (by `[[link]]` or `supersedes:` / `superseded_by:`) and lists those notes; links from history notes (a workspace's `Log/` and `ProgressLog.md`, `TasksArchive.md`, `Archived/`) do not block, and the result lists them as left pointing at a deleted note. Links from folders listed as unmanaged are not checked. The deletion is staged and committed by the next sync; `git log --diff-filter=D -- <path>` finds it and `git checkout <sha>^ -- <path>` restores the note. `dev-workbook qualify` rewrites ambiguous links to log days and structural files with their workspace path.
 
 ### Workspace layout
 
@@ -342,7 +344,7 @@ and `.dev-workbook.json` — so a stray file elsewhere in the vault is never pub
 
 **What gets pushed.** A push sends the whole branch, so the hooks push only when every unpushed commit is the plugin's own (its session commit, or condense-vault's) and none of them adds a secret-shaped file. If you committed something in the vault yourself and have not pushed it, the hooks leave the branch unpushed and say so; push it yourself once you have checked it, and the hooks carry on from there.
 
-**Symlinks are never written through.** Git stores symlinks, so one can arrive with a pull. The maintenance pass, the version record, the background-session spool and `dev-workbook rename` all refuse to write through a symlink or move a note out of the vault, and report it instead.
+**Symlinks are never written through.** Git stores symlinks, so one can arrive with a pull. The maintenance pass, the version record, the background-session spool and `dev-workbook rename` and `dev-workbook delete` all refuse to write through a symlink or move a note out of the vault, and report it instead.
 
 **When the hook declines entirely.** If the vault has a merge, rebase, cherry-pick or revert in
 progress, has unresolved conflicts, or is on a detached HEAD, the hook commits nothing and says why.
