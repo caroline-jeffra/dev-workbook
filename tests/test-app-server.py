@@ -545,13 +545,20 @@ dry = payload(r[1])
 check("sync" not in dry and dry["from"] == "Resources/Note.md" and dry["to"] == "Resources/Renamed.md"
       and "would rewrite 2 link(s)" in dry["said"], "a dry run reports what it would rewrite, with no sync", str(dry))
 check(before == tree(v), "and writes nothing")
-for i, what in ((2, "a Log note as the source"), (3, "a Log note as the destination"), (4, "a workspace's Overview"),
-                (5, "a generated index as the destination"), (6, "an unmanaged folder"),
-                (7, "a destination workspace that does not exist"), (8, "a destination workspace in the wrong case"),
-                (9, "a Projects folder with no .vault-config.json"), (10, "a move out of Projects/"),
-                (11, "a non-markdown destination"), (12, "ProgressLog.md as the source"), (13, "a path leaving the vault"),
-                (14, "a missing new_path"), (15, "a missing note"), (16, "an existing destination")):
-    check(r[i]["result"]["isError"], f"rename_note refuses {what}", text(r[i]))
+for i, what, says in ((2, "a Log note as the source", "closeout tool"), (3, "a Log note as the destination", "closeout tool"),
+                      (4, "a workspace's Overview", "never renamed"),
+                      (5, "a generated index as the destination", "generated"),
+                      (6, "an unmanaged folder", "unmanaged folder"),
+                      (7, "a destination workspace that does not exist", "not an existing workspace"),
+                      (8, "a destination workspace in the wrong case", "not an existing workspace"),
+                      (9, "a Projects folder with no .vault-config.json", "not an existing workspace"),
+                      (10, "a move out of Projects/", "would leave Projects/"),
+                      (11, "a non-markdown destination", "only .md files"),
+                      (12, "ProgressLog.md as the source", "closeout tool"),
+                      (13, "a path leaving the vault", "not a vault-relative path"),
+                      (14, "a missing new_path", "`path` must be a vault-relative path"),
+                      (15, "a missing note", "no such note"), (16, "an existing destination", "target already exists")):
+    check(r[i]["result"]["isError"] and says in text(r[i]), f"rename_note refuses {what}, saying why", text(r[i]))
 for i, what, says in ((10, "a move out of Projects/", "top-level folder"),
                       (17, "a contribution moved to Resources/", "top-level folder"),
                       (18, "a root file as the source", "root file"),
@@ -672,6 +679,29 @@ check(r3["result"]["isError"] and "not committed" in text(r3) and "changes are n
       "when the sync leaves the note uncommitted, the delete refuses with the sync's reason", text(r3))
 c.close()
 
+v, remote = git_vault("del-dry-ref")
+c = Client({**vault_env(v), "DEVWB_APP_IDLE_MINUTES": "10"})
+c.ask(call(1, "write_note", path="Resources/Temp.md", content="# Temp\n", version=None))
+c.ask(call(2, "write_note", path="Resources/Pointer.md", content="See [[Temp]].\n", version=None))
+r3 = c.ask(call(3, "delete_note", path="Resources/Temp.md", dry_run=True))
+check(not r3["result"]["isError"] and "sync" not in payload(r3) and (v / "Resources/Temp.md").is_file()
+      and "D" not in "".join(ln[:2] for ln in gitq(v, "status", "--porcelain").splitlines()),
+      "a dry run on an app-written note that has a referrer changes nothing, syncs nothing", text(r3))
+r4 = c.ask(call(4, "delete_note", path="Resources/Temp.md"))
+check(r4["result"]["isError"] and "`Resources/Pointer.md`" in text(r4) and (v / "Resources/Temp.md").is_file(),
+      "and the real delete, once synced, is refused with the referrer listed", text(r4))
+c.close()
+
+v, remote = git_vault("del-bad-arg")
+r = session([INIT, call(1, "workspace_brief", workspace="Projects/Al\0pha"),
+             call(2, "delete_note", path="Resources/Nul\0.md"),
+             call(3, "delete_note", path="Resources/Odd\nName.md")], env=vault_env(v))
+check(r[1]["result"]["isError"] and "could not run dev-workbook" in text(r[1]),
+      "a NUL byte in an argument the CLI would receive is a tool refusal, not a server error", text(r[1]))
+check(r[2]["result"]["isError"] and "server error" not in text(r[2]), "a NUL byte in a note path is a tool refusal", text(r[2]))
+check(r[3]["result"]["isError"] and "\n" not in text(r[3]).strip() and "\\x0a" in text(r[3]),
+      "a refusal echoing a path with a newline shows it escaped, on one line", text(r[3]))
+
 v, remote = git_vault("del-refuse")
 many = [call(1, "delete_note", path="Resources/Spent.md"),
         call(2, "delete_note", path="Resources/Fresh.md"),
@@ -701,7 +731,7 @@ check(r[8]["result"]["isError"] and "`Resources/Ref.md`" in text(r[8]) and (v / 
       "a note a current note links to is refused, with the referrer listed", text(r[8]))
 for i, what in ((9, "a missing note"), (10, "a non-markdown path"), (11, "a path leaving the vault"), (12, "no path")):
     check(r[i]["result"]["isError"], f"delete_note refuses {what}", text(r[i]))
-check(not any(ln.startswith("D ") for ln in gitq(v, "status", "--porcelain").splitlines()),
+check(not any("D" in ln[:2] for ln in gitq(v, "status", "--porcelain").splitlines()),
       "no refusal staged a deletion", gitq(v, "status", "--porcelain"))
 
 v = make_vault("del-nogit")
