@@ -453,7 +453,7 @@ def delete_note(args: dict) -> dict:
     if norm in SYNC.written or (SYNC.pending and not committed(v, norm)):
         if dry:
             return {"path": norm, "said": f"would sync the vault first ('{norm}' has changes from this session "
-                                          "that are not committed yet), then delete it; run without dry_run to do so"}
+                                          "that are not committed yet), then try to delete it. The delete can still be refused after the sync, for instance while other notes link to it"}
         state = SYNC.end_now(v)         # outside VaultLock: the sync takes it
         if not committed(v, norm):
             raise ToolError(f"{quote(norm)} is not committed yet, so it cannot be deleted: {state}")
