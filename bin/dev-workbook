@@ -12,6 +12,12 @@
     dev-workbook claim [--vault P]               record this plugin's version in the vault
     dev-workbook rename [--vault P] [--dry-run] OLD NEW
                                                  rename a note and rewrite every link to it
+    dev-workbook delete [--vault P] [--dry-run] PATH
+                                                 delete one note with git rm, or refuse and say why:
+                                                 never under Projects/ or Contributions/, never a note
+                                                 that current-state notes still link to, never one
+                                                 with uncommitted changes (links from unmanaged
+                                                 folders are not checked; history notes don't block)
     dev-workbook qualify [--vault P] [--dry-run] qualify ambiguous wikilinks
     dev-workbook context [--vault P] [--repo PATH]
                                                  print one key=value line: vault, code root, which
@@ -229,6 +235,9 @@ def main(argv: list[str]) -> int:
     if cmd == "rename":
         import rename_note
         return rename_note.main(args)
+    if cmd == "delete":
+        import delete_note
+        return delete_note.main(args)
     if cmd == "qualify":
         import qualify_links
         return qualify_links.main(args)
