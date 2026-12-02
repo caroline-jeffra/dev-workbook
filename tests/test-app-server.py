@@ -501,6 +501,85 @@ ctx = subprocess.run([PY, str(ROOT / "bin" / "dev-workbook"), "context", "--vaul
                      capture_output=True, text=True, env={**BASE_ENV, **vault_env(v)})
 check("HomeRenovation" not in ctx.stdout, "repo matching never offers a topic workspace", ctx.stdout)
 
+section("rename_note")
+v = make_vault("rename")
+(v / "TasksArchive.md").write_text("# Tasks Archive\n")
+(v / ".dev-workbook.json").write_text('{"unmanaged": ["HouseStyles"]}')
+(v / "HouseStyles").mkdir()
+(v / "Resources" / "Ref.md").write_text("See [[Note]] and [[Note|the note]].\n")
+(v / "Projects" / "Alpha" / "Notes").mkdir()
+(v / "Projects" / "Alpha" / "Notes" / "Tile.md").write_text("# Tile\n")
+(v / "Projects" / "Beta").mkdir()               # a folder with no .vault-config.json: not a workspace
+(v / "Projects" / "Alpha" / "topicindex.md").write_text("# generated\n")
+def tree(v: Path) -> dict:
+    """Every file's bytes, but the version claim the session hooks refresh on their own."""
+    return {p: p.read_bytes() for p in v.rglob("*") if p.is_file() and p.name != ".dev-workbook-version"}
+
+
+before = tree(v)
+r = session([INIT,
+             call(1, "rename_note", path="Resources/Note.md", new_path="Resources/Renamed.md", dry_run=True),
+             call(2, "rename_note", path="Projects/Alpha/Log/2026-11-20.md", new_path="Resources/X.md"),
+             call(3, "rename_note", path="Resources/Note.md", new_path="Projects/Alpha/Log/2026-12-01.md"),
+             call(4, "rename_note", path="Projects/Alpha/Overview.md", new_path="Projects/Alpha/Notes/Over.md"),
+             call(5, "rename_note", path="Resources/Note.md", new_path="Projects/Alpha/topicindex.md"),
+             call(6, "rename_note", path="Resources/Note.md", new_path="HouseStyles/Note.md"),
+             call(7, "rename_note", path="Resources/Note.md", new_path="Projects/Nowhere/Note.md"),
+             call(8, "rename_note", path="Resources/Note.md", new_path="Projects/alpha/Note.md"),
+             call(9, "rename_note", path="Resources/Note.md", new_path="Projects/Beta/Note.md"),
+             call(10, "rename_note", path="Projects/Alpha/Notes/Tile.md", new_path="Resources/Tile.md"),
+             call(11, "rename_note", path="Resources/Note.md", new_path="Resources/Note.txt"),
+             call(12, "rename_note", path="Projects/Alpha/ProgressLog.md", new_path="Resources/P.md"),
+             call(13, "rename_note", path="Resources/Note.md", new_path="../Out.md"),
+             call(14, "rename_note", path="Resources/Note.md"),
+             call(15, "rename_note", path="Resources/Missing.md", new_path="Resources/Other.md"),
+             call(16, "rename_note", path="Resources/Note.md", new_path="Resources/Ref.md")], env=vault_env(v))
+dry = payload(r[1])
+check("sync" not in dry and dry["from"] == "Resources/Note.md" and dry["to"] == "Resources/Renamed.md"
+      and "would rewrite 2 link(s)" in dry["said"], "a dry run reports what it would rewrite, with no sync", str(dry))
+check(before == tree(v), "and writes nothing")
+for i, what in ((2, "a Log note as the source"), (3, "a Log note as the destination"), (4, "a workspace's Overview"),
+                (5, "a generated index as the destination"), (6, "an unmanaged folder"),
+                (7, "a destination workspace that does not exist"), (8, "a destination workspace in the wrong case"),
+                (9, "a Projects folder with no .vault-config.json"), (10, "a move out of Projects/"),
+                (11, "a non-markdown destination"), (12, "ProgressLog.md as the source"), (13, "a path leaving the vault"),
+                (14, "a missing new_path"), (15, "a missing note"), (16, "an existing destination")):
+    check(r[i]["result"]["isError"], f"rename_note refuses {what}", text(r[i]))
+check(before == tree(v), "no refusal changed a file")
+
+r = session([INIT, call(1, "rename_note", path="Resources/Note.md", new_path="Projects/Alpha/Notes/Note.md"),
+             call(2, "rename_note", path="Projects/Alpha/Notes/Tile.md", new_path="Projects/Alpha/Notes/Tiles.md")],
+            env={**vault_env(v), "DEVWB_APP_IDLE_MINUTES": "10"})
+mv = payload(r[1])
+check(mv["sync"].startswith("pending") and (v / "Projects/Alpha/Notes/Note.md").is_file()
+      and not (v / "Resources/Note.md").exists()
+      and (v / "Resources/Ref.md").read_text() == "See [[Note]] and [[Note|the note]].\n",
+      "a rename moves the note and reports the sync as pending (a unique name keeps its links valid)", text(r[1]))
+check(not r[2]["result"]["isError"] and (v / "Projects/Alpha/Notes/Tiles.md").is_file(), "a note moves within a workspace", text(r[2]))
+(v / "Resources" / "Spent.md").write_text("# Spent\n")
+(v / "Resources" / "UsesSpent.md").write_text("See [[Spent]].\n")
+r = session([INIT, call(1, "rename_note", path="Resources/Spent.md", new_path="Resources/Used.md")],
+            env={**vault_env(v), "DEVWB_APP_IDLE_MINUTES": "10"})
+check((v / "Resources/UsesSpent.md").read_text() == "See [[Used]].\n" and "rewrote 1 link(s)" in payload(r[1])["said"],
+      "a rename rewrites the links to the note", text(r[1]))
+
+FAILSTUB = TMP / "fail-cli"
+FAILSTUB.write_text("#!/bin/bash\ncase \"$1\" in start|end) exit 0 ;; *) echo \"rename_note: boom from the cli\" >&2; exit 1 ;; esac\n")
+FAILSTUB.chmod(0o755)
+r = session([INIT, call(1, "rename_note", path="Resources/Used.md", new_path="Resources/Used2.md")],
+            env={**vault_env(v), "DEVWB_APP_CLI": str(FAILSTUB)})
+check(r[1]["result"]["isError"] and "boom from the cli" in text(r[1]) and (v / "Resources/Used.md").exists(),
+      "a CLI failure comes back as the tool error, with its own words", text(r[1]))
+r = session([INIT, call(1, "rename_note", path="Resources/Used.md", new_path="Resources/Used3.md")],
+            env=vault_env(TMP / "unconsented"))
+check(r[1]["result"]["isError"] and (v / "Resources/Used.md").exists(),
+      "a vault never set up for dev-workbook refuses renames", text(r[1]))
+v9 = make_vault("rename-newer")
+(v9 / "Projects" / ".dev-workbook-version").write_text("99.0.0\n")
+r = session([INIT, call(1, "rename_note", path="Resources/Note.md", new_path="Resources/N2.md")], env=vault_env(v9))
+check(r[1]["result"]["isError"] and "99.0.0" in text(r[1]) and (v9 / "Resources/Note.md").exists(),
+      "a vault claimed by a newer plugin refuses renames", text(r[1]))
+
 section("closeout pushes at once (real hooks, bare remote)")
 v = make_vault("push")
 (v / "TasksArchive.md").write_text("# Tasks Archive\n")

@@ -60,16 +60,16 @@ class ToolError(Exception):
     """A refusal or failure the model should see as the tool's result, not a protocol error."""
 
 
-def cli(*args: str, stdin: str | None = None) -> subprocess.CompletedProcess:
+def cli(*args: str, stdin: str | None = None, on_timeout: str = "") -> subprocess.CompletedProcess:
     """Run the plugin's own CLI with the interpreter running this server (DEVWB_APP_CLI, an
-    executable, replaces it: the tests' stub)."""
+    executable, replaces it: the tests' stub). `on_timeout` is added to the error when it times out."""
     override = os.environ.get("DEVWB_APP_CLI", "").strip()
     argv = [override] if override else [sys.executable, str(CLI)]
     try:
         return subprocess.run([*argv, *args], input=stdin, capture_output=True,
                               text=True, timeout=CLI_TIMEOUT, cwd=str(ROOT))
     except subprocess.TimeoutExpired:
-        raise ToolError(f"dev-workbook {args[0]} timed out after {CLI_TIMEOUT}s") from None
+        raise ToolError(f"dev-workbook {args[0]} timed out after {CLI_TIMEOUT}s{on_timeout}") from None
     except OSError as e:
         raise ToolError(f"could not run dev-workbook: {e}") from None
 
@@ -300,7 +300,7 @@ def write_note(args: dict) -> dict:
                 raise ToolError(f"'{norm}' has changed since you read it: read_note it again and redo the edit")
         data = content.encode("utf-8")
         vault_spool.write_atomic(target, data)
-    return {"path": norm, "version": version_of(data), "created": current is None, "sync": SYNC.wrote(v)}
+    return {"path": norm, "version": version_of(data), "created": current is None, "sync": SYNC.wrote(v, norm)}
 
 
 TOPIC_NAME = re.compile(r"[A-Z][A-Za-z0-9]{1,59}")
@@ -386,7 +386,46 @@ def create_workspace(args: dict) -> dict:
         vault_spool.write_atomic(target / "ProgressLog.md",
                                  workspace_closeout.PROGRESS_NEW.format(project=words(name)).encode())
         vault_spool.write_atomic(v / rel, with_topic_row(index, name, about).encode())
-    return {"workspace": f"Projects/{name}", "kind": "topic", "sync": SYNC.wrote(v)}
+    return {"workspace": f"Projects/{name}", "kind": "topic",
+            "sync": SYNC.wrote(v, *(f"Projects/{name}/{f}" for f in ("Overview.md", "ProgressLog.md")), rel)}
+
+
+def workspace_exists(v: Path, name: str) -> bool:
+    """Projects/<name> is a workspace, spelled as it is on disk: a rename into 'projects/alpha'
+    must not split one workspace into two case spellings."""
+    try:
+        return name in {p.name for p in (v / "Projects").iterdir()} \
+            and (v / "Projects" / name / ".vault-config.json").is_file()
+    except OSError:
+        return False
+
+
+def rename_note(args: dict) -> dict:
+    v = vault()
+    old, new = write_target(v, args.get("path")), write_target(v, args.get("new_path"))
+    (src, _), (dst, _) = old, new
+    sparts, dparts = PurePosixPath(src).parts, PurePosixPath(dst).parts
+    if len(sparts) == 3 and sparts[0].casefold() == "projects" and sparts[2].casefold() == "overview.md":
+        raise ToolError(f"'{src}' is a workspace's Overview: it is never renamed")
+    if sparts[0].casefold() == "projects" and dparts[0].casefold() != "projects":
+        raise ToolError(f"'{src}' is a workspace note: it is never moved out of Projects/ (that would bypass "
+                        "the rule that workspace notes are not deleted)")
+    if dparts[0] == "Projects" and len(dparts) >= 3 and not workspace_exists(v, dparts[1]):
+        raise ToolError(f"'{dst}' is in Projects/{dparts[1]}, which is not an existing workspace "
+                        "(check list_workspaces for the exact name)")
+    dry = args.get("dry_run") is True
+    writable(v)
+    flags = ["--dry-run"] if dry else []
+    with VaultLock(v):
+        r = cli("rename", "--vault", str(v), *flags, src, dst,
+                on_timeout="; the note may have moved with its links not all rewritten: call rename_note "
+                           "again with dry_run to check")
+    if r.returncode != 0:
+        raise ToolError((r.stderr or r.stdout).strip() or f"rename failed (exit {r.returncode})")
+    out = {"from": src, "to": dst, "said": r.stdout.strip()}
+    if not dry:
+        out["sync"] = SYNC.wrote(v, dst)
+    return out
 
 
 REQUEST_SCHEMA = {
@@ -486,6 +525,7 @@ class Sync:
         self.pending = False
         self.timer: threading.Timer | None = None
         self.notes: list[str] = []
+        self.written: set[str] = set()      # notes this server wrote since the last sync
         self.idle = minutes("DEVWB_APP_IDLE_MINUTES", 5)
         self.stale = minutes("DEVWB_APP_PULL_MINUTES", 10)
 
@@ -509,8 +549,9 @@ class Sync:
         if said and (first or not ok):
             self.notes.append(("Vault sync: " if ok else "Vault pull failed: ") + for_app(said))
 
-    def wrote(self, v: Path) -> str:
+    def wrote(self, v: Path, *rels: str) -> str:
         self.pending = True
+        self.written.update(rels)
         self.schedule(v)
         return f"pending: pushed after {self.idle / 60:g} quiet minutes, or when the app quits"
 
@@ -537,6 +578,8 @@ class Sync:
             state = push_state(v, said)
             if not ok and state == "pushed":
                 state = f"pushed, with a warning: {said}"
+            if "changes are not committed" not in state:
+                self.written.clear()
             if state != "pushed":
                 self.notes.append(f"Vault sync: {state}")
             return state
@@ -601,6 +644,17 @@ TOOLS: dict[str, tuple[Tool, str, dict, list[str]]] = {
                     "version": {"type": ["string", "null"],
                                 "description": "From read_note, or null to create a new note."}},
                    ["path", "content", "version"]),
+    "rename_note": (rename_note,
+                    "Rename or move one vault note and rewrite every [[link]] and supersedes: to it, "
+                    "vault-wide. The user must have asked for it: use dry_run first to show what it "
+                    "would rewrite, confirm with the user, then run it for real. Same folders as "
+                    "write_note; never a log, ProgressLog.md, TasksArchive.md, a generated index or "
+                    "a workspace's Overview, and never out of Projects/; a new Projects/<Name>/ path "
+                    "needs an existing workspace. Syncing is automatic.",
+                    {"path": {"type": "string", "description": "The note's current vault-relative path, ending in .md."},
+                     "new_path": {"type": "string", "description": "Its new vault-relative path, ending in .md."},
+                     "dry_run": {"type": "boolean", "description": "true: change nothing, say what would be rewritten."}},
+                    ["path", "new_path"]),
     "create_workspace": (create_workspace,
                          "Create a topic workspace: one for a subject or project with no code repo, so "
                          "chats about it share one durable record (Overview, Next up, log, notes). Only "
