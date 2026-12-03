@@ -145,9 +145,9 @@ def main(argv: list[str] | None = None) -> int:
             if a.dry_run else
             f"left pointing at the deleted note, in {len(history)} history note(s): {listed(history)}") if history else None
     if a.dry_run:
-        print(f"{a.path}: would delete it (title {quote(title or Path(a.path).stem)}; no current note links to it)")
+        print(f"{quote(a.path)}: would delete it (title {quote(title or Path(a.path).stem)}; no current note links to it)")
     else:
-        print(f"{a.path}: deleted, staged with git rm; the next vault sync commits it")
+        print(f"{quote(a.path)}: deleted, staged with git rm; the next vault sync commits it")
         print(f"recover: git log --diff-filter=D -- {shlex.quote(a.path)}  then  "
               f"git checkout <sha>^ -- {shlex.quote(a.path)}")
     if left:

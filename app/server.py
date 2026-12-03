@@ -391,6 +391,27 @@ def create_workspace(args: dict) -> dict:
             "sync": SYNC.wrote(v, *(f"Projects/{name}/{f}" for f in ("Overview.md", "ProgressLog.md")), rel)}
 
 
+def case_split(v: Path, rel: str) -> str | None:
+    """The first existing folder on the way to `rel` that it spells differently (letter case or
+    Unicode form) from the disk, or None. A case-insensitive filesystem puts the note in the existing
+    folder, but git records the new spelling, and another machine checks out two folders."""
+    import unicodedata
+    def key(s: str) -> str:
+        return unicodedata.normalize("NFC", s).casefold()
+    cur, parts = v, PurePosixPath(rel).parts[:-1]
+    for i, part in enumerate(parts):
+        try:
+            names = [p.name for p in cur.iterdir() if p.is_dir()]
+        except OSError:
+            return None
+        if part in names:
+            cur = cur / part
+            continue
+        same = [n for n in names if key(n) == key(part)]
+        return "/".join((*parts[:i], same[0])) if same else None
+    return None
+
+
 def workspace_exists(v: Path, name: str) -> bool:
     """Projects/<name> is a workspace, spelled as it is on disk: a rename into 'projects/alpha'
     must not split one workspace into two case spellings."""
@@ -414,17 +435,31 @@ def rename_note(args: dict) -> dict:
     if sparts[0].casefold() in ("projects", "contributions") and sparts[0].casefold() != dparts[0].casefold():
         raise ToolError(f"{quote(src)} would leave {sparts[0]}/: a rename never moves a workspace or contribution note "
                         "to another top-level folder (that would bypass the rule that they are never deleted)")
-    if dparts[0].casefold() == "projects" and len(dparts) >= 3 and not workspace_exists(v, dparts[1]):
+    if dparts[0].casefold() == "projects" and len(dparts) < 3:
+        raise ToolError(f"{quote(dst)} is not inside a workspace: a note under Projects/ goes in "
+                        "Projects/<Workspace>/")
+    if dparts[0].casefold() == "projects" and not workspace_exists(v, dparts[1]):
         raise ToolError(f"{quote(dst)} is in {quote('Projects/' + dparts[1])}, which is not an existing workspace "
                         "(check list_workspaces for the exact name)")
     dry = args.get("dry_run") is True
     writable(v)
+    split = case_split(v, dst)
+    if split:
+        raise ToolError(f"{quote(dst)} spells an existing folder differently from {quote(split)}: use its "
+                        "exact spelling, or git would track two folders")
     flags = ["--dry-run"] if dry else []
-    with VaultLock(v):
-        r = cli("rename", "--vault", str(v), *flags, src, dst,
-                on_timeout="; the note may have moved with its links not all rewritten: call rename_note "
-                           "again with dry_run to check")
+    try:
+        with VaultLock(v):
+            r = cli("rename", "--vault", str(v), *flags, src, dst,
+                    on_timeout="; the note may have moved with its links not all rewritten: call rename_note "
+                               "again with dry_run to check")
+    except ToolError:
+        if not dry:
+            SYNC.wrote(v)       # whatever moved before the timeout still syncs
+        raise
     if r.returncode != 0:
+        if not dry:
+            SYNC.wrote(v)       # a rename that failed after the move left changes to sync
         raise ToolError((r.stderr or r.stdout).strip() or f"rename failed (exit {r.returncode})")
     out = {"from": src, "to": dst, "said": r.stdout.strip()}
     if not dry:
@@ -452,15 +487,20 @@ def delete_note(args: dict) -> dict:
     # rewrote in it. A sync commits them; hand edits it sweeps in would be committed by the idle sync anyway.
     if norm in SYNC.written or (SYNC.pending and not committed(v, norm)):
         if dry:
-            return {"path": norm, "said": f"would sync the vault first ('{norm}' has changes from this session "
+            return {"path": norm, "said": f"would sync the vault first ({quote(norm)} has changes from this session "
                                           "that are not committed yet), then try to delete it. The delete can still be refused after the sync, for instance while other notes link to it"}
         state = SYNC.end_now(v)         # outside VaultLock: the sync takes it
         if not committed(v, norm):
             raise ToolError(f"{quote(norm)} is not committed yet, so it cannot be deleted: {state}")
-    with VaultLock(v):
-        r = cli("delete", "--vault", str(v), *(["--dry-run"] if dry else []), norm,
-                on_timeout=f"; the deletion may be staged: undo it with "
-                           f"`git restore --staged --worktree -- {shlex.quote(norm)}` in the vault")
+    try:
+        with VaultLock(v):
+            r = cli("delete", "--vault", str(v), *(["--dry-run"] if dry else []), norm,
+                    on_timeout=f"; the deletion may be staged: undo it with "
+                               f"`git restore --staged --worktree -- {shlex.quote(norm)}` in the vault")
+    except ToolError:
+        if not dry:
+            SYNC.wrote(v)       # a timed-out delete may have staged the deletion: it syncs like any write
+        raise
     if r.returncode != 0:
         err = (r.stderr or r.stdout).strip() or f"delete failed (exit {r.returncode})"
         if "uncommitted changes" in err:

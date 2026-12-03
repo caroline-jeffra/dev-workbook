@@ -226,7 +226,7 @@ def referrers(vault: Path, old: str, conservative: bool = True) -> tuple[list[st
     blocking: list[str] = []
     history: list[str] = []
     for p, r in notes(vault, archived=True):
-        if r == m.rel:
+        if nfc(r.as_posix()) == nfc(m.rel.as_posix()):
             continue
         try:
             text = p.read_text(encoding="utf-8")
@@ -288,8 +288,16 @@ def rename(vault: Path, old: str, new: str, dry_run: bool = False) -> tuple[int,
             raise ValueError(f"git mv failed: {r.stderr.strip().splitlines()[-1] if r.stderr.strip() else r.returncode}")
     else:
         src.rename(dst)
-    for p, out in pending:
-        write_atomic(dst if p == src else p, out)
+    # The note's own path as a scan spells it: on disk it may be in another Unicode form than typed.
+    src_key = nfc(Path(old).as_posix())
+    done = 0
+    try:
+        for p, out in pending:
+            write_atomic(dst if nfc(p.relative_to(vault).as_posix()) == src_key else p, out)
+            done += 1
+    except OSError as exc:
+        raise ValueError(f"moved {quote(old)} to {quote(new)}, but rewriting links stopped after {done} of "
+                         f"{len(pending)} file(s) ({exc}); the rest still link to the old name") from None
     return links, files
 
 
@@ -313,7 +321,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"rename_note: {' '.join(str(exc).split())}", file=sys.stderr)
         return 1
     verb = "would rewrite" if a.dry_run else "rewrote"
-    print(f"{a.old} -> {a.new}: {verb} {links} link(s) in {files} file(s)")
+    print(f"{quote(a.old)} -> {quote(a.new)}: {verb} {links} link(s) in {files} file(s)")
     return 0
 
 

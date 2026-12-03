@@ -374,6 +374,39 @@ try:
     check(run.returncode == 1 and run.stderr.startswith("rename_note: ") and run.stderr.count("\n") == 1
           and "Traceback" not in run.stderr, "no git on PATH: exit 1, one line, no traceback", run.stderr)
 
+    section("a note typed in another Unicode form than on disk")
+    sv = r_tmp / "self"
+    write(sv / f"Resources/{nfd}.md", f"# cafe\n\nSee [[{nfc_}#Notes]].\n")
+    check(rn.referrers(sv, f"Resources/{nfc_}.md") == ([], []), "its own link does not block its delete")
+    rn.rename(sv, f"Resources/{nfc_}.md", "Resources/Bistro.md")
+    left = sorted(p.name for p in (sv / "Resources").iterdir())
+    check(left == ["Bistro.md"] and "[[Bistro#Notes]]" in (sv / "Resources/Bistro.md").read_text(),
+          "a rename rewrites its self-link at the new path and leaves no copy behind", str(left))
+
+    section("a rename that fails after the move says so")
+    fv = r_tmp / "fail"
+    write(fv / "Resources/Gone.md", "# gone\n")
+    write(fv / "Resources/A.md", "[[Gone]]\n")
+    write(fv / "Resources/B.md", "[[Gone]]\n")
+    real_write, calls = rn.write_atomic, []
+
+    def flaky(path, text):
+        calls.append(path)
+        if len(calls) == 2:
+            raise PermissionError("denied")
+        real_write(path, text)
+
+    rn.write_atomic = flaky
+    try:
+        rn.rename(fv, "Resources/Gone.md", "Resources/Here.md")
+        check(False, "a partial rename raises")
+    except ValueError as exc:
+        check("stopped after 1 of 2" in str(exc) and "still link to the old name" in str(exc)
+              and (fv / "Resources/Here.md").is_file(),
+              "a partial rename names the move and how far the rewrite got", str(exc))
+    finally:
+        rn.write_atomic = real_write
+
     section("referrers: parity with a rename")
     for name in ("use-old-host", "shared-name"):
         src = {"use-old-host": OLD, "shared-name": SH}[name]
