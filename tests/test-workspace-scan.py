@@ -299,6 +299,72 @@ try:
     took = time.monotonic() - t0
     check(len(res["workspaces"]) == 4 and not any(f["code"] == "error" for g in res["workspaces"] for f in g["findings"])
           and took < ws_scan.BUDGET / 3, "a 1,500-note vault scans all topics inside the budget", f"{took:.1f}s")
+
+    # -----------------------------------------------------------------------------------------
+    section("Index checks")
+
+    def index_codes(res: dict) -> list[tuple[str, str]]:
+        return sorted((g["workspace"], f["code"]) for g in res["workspaces"] for f in g["findings"]
+                      if f["code"] in ws_scan.FIRST)
+
+    v9 = make_vault(tmp / "j")
+    check(index_codes(scan(v9)) == [], "a consistent index has no index findings", str(index_codes(scan(v9))))
+    write(v9 / "Projects" / "WorkspaceIndex.md", INDEX + "".join(
+        f"| [[Projects/{n}/Overview]] | about |\n" for n in ("Gone", "Linked", "NoConf", "NoOverview")))
+    (tmp / "j" / "elsewhere").mkdir()
+    (v9 / "Projects" / "Linked").symlink_to(tmp / "j" / "elsewhere")
+    (v9 / "Projects" / "NoConf").mkdir()
+    write(v9 / "Projects" / "NoConf" / "Overview.md", "# x\n")
+    make_workspace(v9, "NoOverview")
+    (v9 / "Projects" / "NoOverview" / "Overview.md").unlink()
+    res = scan(v9)
+    missing = {g["workspace"]: g["findings"][0]["detail"] for g in res["workspaces"]
+               for f in g["findings"] if f["code"] == "topic-row-missing-folder"}
+    check(set(missing) == {"Projects/Gone", "Projects/Linked", "Projects/NoConf", "Projects/NoOverview"},
+          "topic-row-missing-folder: no folder, a symlinked folder, no config, no Overview", str(missing))
+    check(all("line " in d for d in missing.values()), "and each quotes the row's line number")
+
+    v10 = make_vault(tmp / "k")
+    make_workspace(v10, "Spare")
+    make_workspace(v10, "Cafe\u0301")                                     # NFD on disk
+    make_workspace(v10, "Shouty")
+    write(v10 / "Projects" / "WorkspaceIndex.md", INDEX + "| [[Projects/shouty/Overview]] | about |\n"
+          + "| [[Projects/Caf\u00e9/Overview]] | about |\n")
+    codes = index_codes(scan(v10))
+    check(codes == [("Projects/Spare", "no-index-row")],
+          "no-index-row: a workspace no row names, but not one a differently cased or NFD row names", str(codes))
+    write(v10 / "Projects" / "WorkspaceIndex.md", INDEX.replace("| Kitchen renovation |", "| Kitchen renovation |\n| [[Projects/RepoWs/Overview]] |  |")
+          .replace("| Conference talks |", "|"))
+    res = scan(v10)
+    kinds = sorted(c for _w, c in index_codes(res))
+    check("topic-row-no-about" in kinds, "topic-row-no-about for an empty About cell", str(kinds))
+
+    v11 = make_vault(tmp / "l", INDEX + "\n## Notes\n\n| a | b |\n|--|--|\n| nothing here | x |\n")
+    res = scan(v11)
+    bad = [f for g in res["workspaces"] for f in g["findings"] if f["code"] == "unreadable-row"]
+    check(len(bad) == 1 and "line 18" in bad[0]["detail"], "unreadable-row quotes the row's line number", str(bad))
+
+    v12 = make_vault(tmp / "m")
+    (v12 / "Projects" / "WorkspaceIndex.md").unlink()
+    res = scan(v12)
+    nos = [f for g in res["workspaces"] for f in g["findings"] if f["code"] == "no-index"]
+    check(len(nos) == 1 and not [1 for g in res["workspaces"] for f in g["findings"] if f["code"] == "no-index-row"],
+          "no-index once for a vault without an index, not one finding per workspace", str(res))
+    write(v12 / "Projects" / "_index.md", INDEX)
+    check(index_codes(scan(v12)) == [], "the legacy index name is read")
+    v13 = make_vault(tmp / "n", "# Workspace Index\n\n| Repo path | Workspace |\n|---|---|\n| `a` | [[Projects/RepoWs/Overview]] |\n"
+                     "| `b` | [[Projects/Kitchen/Overview]] |\n| `c` | [[Projects/Talks/Overview]] |\n")
+    res = scan(v13)
+    check(res["workspaces"] == [] and res["total"] == 0, "an index without a topic section means no topic workspaces", str(res))
+
+    v14 = make_vault(tmp / "o")
+    make_workspace(v14, "Spare")
+    write(v14 / "Projects" / "WorkspaceIndex.md", INDEX + "| [[Projects/Gone/Overview]] |  |\n| nothing |\n")
+    one = scan(v14, "--workspace", "Projects/Spare")
+    check(index_codes(one) == [("Projects/Spare", "no-index-row")], "--workspace limits index findings to that workspace",
+          str(index_codes(one)))
+    allres = scan(v14)
+    check(len(index_codes(allres)) > 2, "while the full scan reports the others", str(index_codes(allres)))
 finally:
     shutil.rmtree(tmp, ignore_errors=True)
 
