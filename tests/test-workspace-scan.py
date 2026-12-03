@@ -568,6 +568,30 @@ try:
               and (mine == expect or (mine.endswith("…") and lint_line.startswith(mine[:-1]))),
               f"an ambiguous-link detail of {n} characters is capped as lint caps it, pointer removed", mine[-60:])
 
+    # A one-workspace scan still says when there is no index to check against.
+    v26 = make_vault(tmp / "aa")
+    (v26 / "Projects" / "WorkspaceIndex.md").unlink()
+    res = scan(v26, "--workspace", "Projects/Talks")
+    check(any(f["code"] == "no-index" for g in res["workspaces"] for f in g["findings"]),
+          "--workspace still reports a missing index", str(res["workspaces"]))
+
+    # A folder name with a newline comes out on one line in every field.
+    v27 = make_vault(tmp / "ab")
+    make_workspace(v27, "Odd\nName")
+    res = scan(v27, "--workspace", "Projects/Odd\nName")
+    check("\n" not in res["scope"] and all("\n" not in g["workspace"] for g in res["workspaces"]),
+          "workspace names and scope are one line", json.dumps([res["scope"]] + [g["workspace"] for g in res["workspaces"]]))
+
+    # Findings made before a workspace's scan stops are kept.
+    real_fresh = ws_scan.freshness
+    ws_scan.freshness = lambda *a: 1 / 0
+    try:
+        res = ws_scan.scan(v25.resolve())
+    finally:
+        ws_scan.freshness = real_fresh
+    kit = {f["code"] for f in group(res, "Projects/Kitchen")["findings"]}
+    check("error" in kit and "bad-name" in kit, "a failure in the freshness check keeps the lint findings", str(kit))
+
     # The fold is canonical: casefold can leave text that is not NFC.
     for ch in ("\u01f0", "\u0390", "\u1e96"):
         f = ws_scan.folded(ch)
