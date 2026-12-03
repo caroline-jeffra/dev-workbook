@@ -159,20 +159,34 @@ class IndexRow(NamedTuple):
 
 def index_rows(text: str) -> list[IndexRow]:
     """Every table row of every section of the index, separator rows aside. A row that names no
-    workspace is marked unreadable, unless it is a header or a placeholder row."""
+    workspace is marked unreadable, unless it is a header or a placeholder row, or sits in a table
+    the workspace tables are not read from: only the first table of the main list, of
+    `## Trial workspaces` and of `## Topic workspaces` hold workspace rows, so a legend or notes
+    table elsewhere is not a broken row."""
     lines = text.splitlines()
     span = topic_span(lines)
     out: list[IndexRow] = []
-    section, prev_table = "", False
+    section, prev_table, kind, before_topic = "", False, "main", "main"
+    seen: set[str] = set()          # kinds whose first table has been passed
+    read = False                    # this table is one the workspace rows are read from
     for i, line in enumerate(lines):
         if span and i == span[0]:
-            section = "topic"
+            section, kind, before_topic = "topic", "topic", kind
         elif line.startswith("## "):
             section = "trial" if TRIAL_HEADING.match(line) else line[3:].strip()
+            if section == "trial":
+                kind = "trial"
+            elif kind == "topic":
+                kind = before_topic         # back to the part of the index the topic section sat in
         if not line.lstrip().startswith("|"):
             prev_table = False
             continue
         header, prev_table = not prev_table, True
+        if header:
+            # The main list's table is the first one outside the topic and trial sections, and
+            # before the trial heading, wherever the topic section sits.
+            read = kind not in seen
+            seen.add(kind)
         cells = [c.strip() for c in re.split(r"(?<!\\)\|", line.strip().strip("|"))]
         if all(SEPARATOR.match(c) for c in cells if c):
             continue
@@ -182,7 +196,8 @@ def index_rows(text: str) -> list[IndexRow]:
             rest = re.split(r"(?<!\\)\|", line.strip()[1:], maxsplit=1)
             ws = workspace_of(rest[1]) if len(rest) > 1 else None
         placeholder = is_placeholder(cells[0].strip("`").strip()) if cells else True
-        out.append(IndexRow(section, i + 1, cells, ws, header, ws is None and not header and not placeholder))
+        out.append(IndexRow(section, i + 1, cells, ws, header,
+                            read and ws is None and not header and not placeholder))
     return out
 
 

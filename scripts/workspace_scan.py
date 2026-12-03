@@ -6,7 +6,9 @@
 With no --workspace it scans every workspace in WorkspaceIndex.md's `## Topic workspaces` table;
 with one it scans that workspace. For each scanned workspace it reports the lint findings for the
 workspace's own notes (the same codes and details `dev-workbook lint` prints, as `path`, `code` and
-`detail`), and the index findings about it.
+`detail`), and the index findings about it. With --workspace there is no `(index)` group (the
+findings about the index as a whole), and a workspace nested deeper than Projects/<Name>/ gets no
+index findings, since the index lists only Projects/<Name> folders.
 
 It refuses, with a one-line reason on stderr and exit 1, a --workspace outside Projects/, one that
 is missing or not a workspace, a symlink, under an unmanaged folder or outside the vault, and a
@@ -55,15 +57,38 @@ def nfc(s: str) -> str:
 
 
 def folded(s: str) -> str:
-    return nfc(s).casefold()
+    # casefold can undo NFC (it expands some characters), so normalise again after it.
+    return nfc(nfc(s).casefold())
+
+
+def probe(test, path: Path) -> bool:
+    """A filesystem test that answers False where Python 3.9 raises (a folder it may not read)."""
+    try:
+        return bool(test(path))
+    except (OSError, ValueError):
+        return False
+
+
+def is_workspace(p: Path) -> bool:
+    """A real folder holding a real .vault-config.json: a symlinked config could point anywhere."""
+    cfg = p / ".vault-config.json"
+    return (not probe(Path.is_symlink, p) and probe(Path.is_dir, p)
+            and not probe(Path.is_symlink, cfg) and probe(Path.is_file, cfg))
 
 
 def finding(path: str, code: str, detail: str) -> dict:
     """One finding, every string on one line. The rendered `path: code — detail` line is cut as
-    lint cuts it, so a long detail is shortened, never the path or code."""
-    if code == "ambiguous-link":
-        detail = detail.replace(POINTER, "")
+    lint cuts it, so a long detail is shortened, never the path or code. An `ambiguous-link` is cut
+    with its pointer still on, as lint prints it, and the pointer (or what is left of it) comes off
+    after."""
     line = vm.one_line(vm.render_finding(path, code, detail), LINE_CAP)
+    if code == "ambiguous-link" and detail.endswith(POINTER):
+        if line.endswith(POINTER):
+            line = line[:-len(POINTER)]
+        elif line.endswith("…"):
+            body = line[:-1]
+            cut = next((k for k in range(len(POINTER), 0, -1) if body.endswith(POINTER[:k])), 0)
+            line = body[:len(body) - cut] + "…"
     prefix = len(path) + len(code) + len(": ") + len(" — ")
     out = {"path": vm.one_line(path), "code": vm.one_line(code), "detail": line[prefix:]}
     if out["path"] != path:
@@ -80,20 +105,24 @@ def projects_dir(vault: Path) -> Path:
     return projects
 
 
-def workspace_folders(projects: Path) -> dict[str, str]:
-    """Direct children of Projects/ that hold .vault-config.json, by NFC-casefolded name, as they
-    are spelled on disk. A symlinked folder is not one."""
+def workspace_folders(projects: Path) -> tuple[dict[str, str], list[str]]:
+    """Direct children of Projects/ that are workspaces, by folded name, as they are spelled on
+    disk; and the ones shadowed by another whose name folds the same (`Foo` beside `foo`), which no
+    index row can name apart. The first in sorted order wins, so every caller picks the same one."""
     found: dict[str, str] = {}
+    shadowed: list[str] = []
     try:
         entries = sorted(projects.iterdir())
     except OSError:
-        return found
+        return found, shadowed
     for p in entries:
-        if p.name.startswith(".") or p.is_symlink() or not p.is_dir():
+        if p.name.startswith(".") or not is_workspace(p):
             continue
-        if (p / ".vault-config.json").is_file():
-            found.setdefault(folded(p.name), p.name)
-    return found
+        if folded(p.name) in found:
+            shadowed.append(p.name)
+        else:
+            found[folded(p.name)] = p.name
+    return found, shadowed
 
 
 def topic_rows(vault: Path) -> list[wc.IndexRow]:
@@ -111,30 +140,32 @@ def check_workspace(vault: Path, arg: str) -> Path:
     if len(p.parts) < 2 or nfc(p.parts[0]) != "Projects":
         raise Refusal(f"{arg!r} is outside Projects/: only a workspace under Projects/ can be scanned")
     projects = projects_dir(vault)
-    cur = vault
-    for part in p.parts:
-        cur = cur / part
-        if cur.is_symlink():
-            raise Refusal(f"{arg!r} goes through a symlink")
     if any(folded(u) == folded(p.parts[0]) for u in vault_settings.unmanaged(vault)):
         raise Refusal(f"{arg!r} is under an unmanaged folder, which dev-workbook never changes")
-    # The on-disk spelling, part by part: a name that differs only in letter case or Unicode form
-    # is not this folder.
+    # Walk the on-disk spelling, part by part, and test each folder as it is spelled there: a name
+    # that differs only in letter case or Unicode form is not this folder, and a symlink must be
+    # caught under its own name, not the caller's.
     cur = projects
     for part in p.parts[1:]:
         try:
-            names = {nfc(c.name) for c in cur.iterdir()}
+            on_disk: dict[str, str] = {}
+            for c in sorted(cur.iterdir()):
+                on_disk.setdefault(nfc(c.name), c.name)
         except OSError:
-            names = set()
-        if nfc(part) not in names:
+            on_disk = {}
+        if nfc(part) not in on_disk:
             raise Refusal(f"no such workspace: {arg!r}")
-        cur = cur / next(c.name for c in cur.iterdir() if nfc(c.name) == nfc(part))
+        cur = cur / on_disk[nfc(part)]
+        if probe(Path.is_symlink, cur):
+            raise Refusal(f"{arg!r} goes through a symlink")
     try:
         if not cur.resolve().is_relative_to(vault.resolve()):
             raise Refusal(f"{arg!r} is outside the vault")
-    except OSError:
-        raise Refusal(f"no such workspace: {arg!r}")
-    if not cur.is_dir() or not (cur / ".vault-config.json").is_file():
+    except (OSError, RuntimeError):        # RuntimeError: a symlink loop, on Python 3.9
+        raise Refusal(f"no such workspace: {arg!r}") from None
+    if probe(Path.is_symlink, cur / ".vault-config.json"):
+        raise Refusal(f"{arg!r} is not a workspace: its .vault-config.json is a symlink")
+    if not is_workspace(cur):
         raise Refusal(f"{arg!r} is not a workspace: it has no .vault-config.json")
     return cur
 
@@ -144,21 +175,25 @@ def check_workspace(vault: Path, arg: str) -> Path:
 INDEX_GROUP = "(index)"   # findings about the index as a whole, not about one workspace
 
 
-def folder_problem(projects: Path, name: str) -> str | None:
-    """Why a topic row's folder cannot be a workspace, or None when it can."""
+def folder_problem(projects: Path, name: str, folders: dict[str, str]) -> str | None:
+    """Why a topic row's folder cannot be a workspace, or None when it can. The folder is the
+    workspace folder `workspace_folders` picked for the name, else the first that matches it."""
     entry = None
-    try:
-        entry = next((c for c in sorted(projects.iterdir()) if folded(c.name) == folded(name)), None)
-    except OSError:
-        pass
-    if entry is None or (not entry.is_symlink() and not entry.is_dir()):
+    if folded(name) in folders:
+        entry = projects / folders[folded(name)]
+    else:
+        try:
+            entry = next((c for c in sorted(projects.iterdir()) if folded(c.name) == folded(name)), None)
+        except OSError:
+            pass
+    if entry is None or (not probe(Path.is_symlink, entry) and not probe(Path.is_dir, entry)):
         return "its folder does not exist"
-    if entry.is_symlink():
+    if probe(Path.is_symlink, entry):
         return "its folder is a symlink"
-    if not (entry / ".vault-config.json").is_file():
+    if not is_workspace(entry):
         return "its folder has no .vault-config.json"
     overview = entry / "Overview.md"
-    if overview.is_symlink() or not overview.is_file():
+    if probe(Path.is_symlink, overview) or not probe(Path.is_file, overview):
         return "its folder has no Overview.md"
     return None
 
@@ -172,7 +207,7 @@ def index_findings(vault: Path, projects: Path) -> list[tuple[str, dict]]:
         return [(INDEX_GROUP, finding("Projects/", "no-index", "there is no Projects/WorkspaceIndex.md"))]
     rows = wc.index_rows(text)
     out: list[tuple[str, dict]] = []
-    folders = workspace_folders(projects)
+    folders, shadowed = workspace_folders(projects)
     named = {folded(r.workspace.split("/", 1)[1]) for r in rows if r.workspace}
 
     def about(name: str) -> str:
@@ -185,7 +220,7 @@ def index_findings(vault: Path, projects: Path) -> list[tuple[str, dict]]:
         if r.section != "topic" or not r.workspace:
             continue
         name = r.workspace.split("/", 1)[1]
-        problem = folder_problem(projects, name)
+        problem = folder_problem(projects, name, folders)
         if problem:
             out.append((about(name), finding(rel, "topic-row-missing-folder",
                                              f"line {r.line}: the row for Projects/{name} cannot be used: {problem}")))
@@ -196,6 +231,11 @@ def index_findings(vault: Path, projects: Path) -> list[tuple[str, dict]]:
         if key not in named:
             out.append((about(name), finding(rel, "no-index-row",
                                              f"Projects/{name} is a workspace folder with no row in {rel}")))
+    for name in shadowed:
+        out.append(("Projects/" + name, finding(rel, "no-index-row", (
+            f"Projects/{name} is a workspace folder no row can name: Projects/{folders[folded(name)]} "
+            "has the same name apart from letter case or Unicode form, so rows name that one; "
+            "this folder is not scanned"))))
     return out
 
 
@@ -281,7 +321,7 @@ def scan(vault: Path, workspace: str | None = None) -> dict:
     if workspace is not None:
         targets = [check_workspace(vault, workspace)]
     else:
-        folders = workspace_folders(projects)
+        folders, _shadowed = workspace_folders(projects)
         targets, seen = [], set()
         for row in topic_rows(vault):
             key = folded(row.workspace.split("/", 1)[1])
@@ -295,32 +335,58 @@ def scan(vault: Path, workspace: str | None = None) -> dict:
                      "vault can take as long as it takes.")
     deadline = time.monotonic() + BUDGET
     groups: list[dict] = []
-    names = all_ws = None
     mine = vm.own_version()
     newer = vm.newer_recorded(vault, mine)
     if newer:
         notes.append(f"The vault records plugin version {newer}, newer than this one ({mine}), so generated "
                      "indexes and derived frontmatter are not checked: only a newer plugin may rewrite them.")
+
+    def failure(exc: BaseException) -> str:
+        # The vault's own path is the user's home layout: keep error text vault-relative.
+        return f"{type(exc).__name__}: {exc}".replace(str(vault) + "/", "").replace(str(vault), "<vault>")
+
+    def within(share: float):
+        # A zero interval would switch the timer off rather than ring at once.
+        return vm.time_limit(max(share, 0.01) if timed else 1e9)
+
+    # The index checks are cheap and come first, inside the budget, so they cannot push the scan
+    # past it; then the vault-wide name table, built once for every workspace.
+    try:
+        with within(deadline - time.monotonic()):
+            index = index_findings(vault, projects)
+    except vm.Overrun:
+        index = [(INDEX_GROUP, error("Projects", "the index checks ran out of the time budget"))]
+    except Exception as exc:                           # noqa: BLE001 - the workspaces must still report
+        index = [(INDEX_GROUP, error("Projects", f"the index checks failed: {failure(exc)}"))]
+    names = all_ws = None
+    shared = ""                                        # why the name table could not be built
+    try:
+        with within(deadline - time.monotonic()):
+            names, all_ws = vm.VaultNames.scan(vault), vm.find_workspaces(vault)
+    except vm.Overrun:
+        shared = f"not scanned: listing the vault's note names used up the scan's {BUDGET:g} s time budget"
+    except Exception as exc:                           # noqa: BLE001
+        shared = f"not scanned: listing the vault's note names failed: {failure(exc)}"
     for i, ws in enumerate(targets):
         rel = ws.relative_to(vault).as_posix()
         remaining = deadline - time.monotonic()
+        if shared:
+            groups.append({"workspace": rel, "findings": [error(rel, shared)]})
+            continue
         if timed and remaining <= 0:
             groups.append({"workspace": rel, "findings": [error(
                 rel, f"not scanned: the scan's {BUDGET:g} s time budget ran out before it reached this workspace")]})
             continue
         try:
-            with vm.time_limit(slice_for(remaining, len(targets) - i) if timed else 1e9):
-                if names is None:
-                    names, all_ws = vm.VaultNames.scan(vault), vm.find_workspaces(vault)
+            with within(slice_for(remaining, len(targets) - i)):
                 found = lint_workspace(vault, ws, names, all_ws)
                 if not newer:
                     found += freshness(vault, ws, names, all_ws)
         except vm.Overrun:
             found = [error(rel, "scan stopped: this workspace ran out of its share of the time budget")]
         except Exception as exc:                       # noqa: BLE001 - one workspace must not hide the rest
-            found = [error(rel, f"{type(exc).__name__}: {exc}")]
+            found = [error(rel, failure(exc))]
         groups.append({"workspace": rel, "findings": found})
-    index = index_findings(vault, projects)
     if workspace is not None:
         mine = folded(targets[0].name) if targets[0].parent == projects else None
         index = [(w, f) for w, f in index if mine and folded(w.split("/", 1)[-1]) == mine]
@@ -352,6 +418,9 @@ def main(argv: list[str] | None = None) -> int:
         result = scan(vault, a.workspace)
     except Refusal as exc:
         print(f"dev-workbook scan: {vm.one_line(exc, 300)}", file=sys.stderr)
+        return 1
+    except Exception as exc:                           # noqa: BLE001 - one line, never a traceback
+        print(f"dev-workbook scan: failed: {vm.one_line(f'{type(exc).__name__}: {exc}', 300)}", file=sys.stderr)
         return 1
     print(json.dumps(result))
     return 0
