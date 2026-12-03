@@ -14,6 +14,8 @@ are minor.
 
 ## [Unreleased]
 
+## [3.18.0] — 2026-12-03
+
 ### Added
 
 - **`dev-workbook delete [--vault P] [--dry-run] PATH`** deletes one note with `git rm`, or refuses with a reason and changes nothing. It refuses paths outside the vault, anything under `Projects/` or `Contributions/`, unmanaged folders, the root `Home.md`, `TasksArchive.md` and `WorkPlanning.md`, an unversioned vault, and a note git does not track or that has uncommitted changes. It also refuses a note that current-state notes still link to or name in `supersedes:` / `superseded_by:`, and lists them. Links from history notes (`Log/`, `ProgressLog.md`, `TasksArchive.md`, `Archived/`) do not block and are listed after a successful delete. Links from unmanaged folders are not checked.
@@ -21,7 +23,8 @@ are minor.
 
 ### Changed
 
-- `dev-workbook rename` and `dev-workbook delete` share one lock, waiting at most 60 seconds before answering "vault busy, retry". Rename's link matching moved into a shared matcher; its behaviour is unchanged.
+- `dev-workbook rename` and `dev-workbook delete` share one lock, waiting at most 60 seconds before answering "vault busy, retry". Rename's link matching moved into a shared matcher, which delete uses too.
+- `dev-workbook rename` now also rewrites links with stray spaces inside the brackets (`[[ Old ]]`), treats composed and decomposed Unicode spellings of a name as the same note, matches unmanaged folder names in any letter case, quotes paths in its messages in backticks, and reports an OS or git failure as a one-line refusal. A rename that fails after the note has moved says how far the link rewrite got.
 
 ## [3.17.0] — 2026-12-01
 
