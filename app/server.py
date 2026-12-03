@@ -422,15 +422,24 @@ def workspace_exists(v: Path, name: str) -> bool:
         return False
 
 
+def rename_source_check(src: str) -> None:
+    """The rules rename_note applies to the note being renamed; ToolError if it may not be."""
+    sparts = PurePosixPath(src).parts
+    if len(sparts) == 3 and sparts[0].casefold() == "projects" and sparts[2].casefold() == "overview.md":
+        raise ToolError(f"{quote(src)} is a workspace's Overview: it is never renamed")
+    if len(sparts) == 1:
+        raise ToolError(f"{quote(src)} is a vault root file: root files are never renamed "
+                        "or created by a rename")
+
+
 def rename_note(args: dict) -> dict:
     v = vault()
     old, new = write_target(v, args.get("path")), write_target(v, args.get("new_path"))
     (src, _), (dst, _) = old, new
     sparts, dparts = PurePosixPath(src).parts, PurePosixPath(dst).parts
-    if len(sparts) == 3 and sparts[0].casefold() == "projects" and sparts[2].casefold() == "overview.md":
-        raise ToolError(f"{quote(src)} is a workspace's Overview: it is never renamed")
-    if len(sparts) == 1 or len(dparts) == 1:
-        raise ToolError(f"{quote(src if len(sparts) == 1 else dst)} is a vault root file: root files are never renamed "
+    rename_source_check(src)
+    if len(dparts) == 1:
+        raise ToolError(f"{quote(dst)} is a vault root file: root files are never renamed "
                         "or created by a rename")
     if sparts[0].casefold() in ("projects", "contributions") and sparts[0].casefold() != dparts[0].casefold():
         raise ToolError(f"{quote(src)} would leave {sparts[0]}/: a rename never moves a workspace or contribution note "
@@ -499,6 +508,56 @@ def scan_target(v: Path, arg: object) -> str:
     raise ToolError(f"{quote(arg)} is not a topic workspace in list_workspaces")
 
 
+ONLY_AGENT = "only a coding agent can fix this"
+REGENERATED = ("regenerated when the vault next syncs after a write, or at a coding-agent session end")
+RENAMES = {"legacy-name", "root-stray", "bad-name", "dup-name"}      # a name is what is wrong
+REGENERATE = {"stale-index", "stale-meta"}
+
+
+def refusal(check: Callable[[], object]) -> str | None:
+    try:
+        check()
+    except ToolError as e:
+        return str(e)
+    return None
+
+
+def fix_hint(v: Path, f: dict, vault_problem: str | None = None) -> str:
+    """How to fix one finding with the app's tools, or why only a coding agent can. Every refusal
+    comes from the check the tool itself runs, so a hint never promises a tool that would refuse."""
+    path, code = str(f.get("path", "")), str(f.get("code", ""))
+    if f.get("path_changed"):
+        return f"{ONLY_AGENT}: the path has control characters the tools cannot pass on"
+    if code in REGENERATE:
+        return REGENERATED
+    if code == "error":
+        return f"{ONLY_AGENT}: the scan could not check this workspace; run `dev-workbook scan` there to see why"
+    if path.endswith("/"):
+        return f"{ONLY_AGENT}: {quote(path)} is a folder, not a note"
+    no = refusal(lambda: write_target(v, path)) or vault_problem
+    if no:
+        return f"{ONLY_AGENT}: {no}"
+    if code in RENAMES:
+        if "delete it" in str(f.get("detail", "")):
+            parts = PurePosixPath(path).parts
+            if parts[0] != "Resources":
+                return (f"{ONLY_AGENT}: {quote(path)} is not under Resources/, so the app cannot delete it")
+            return f"delete_note: delete {path} (dry_run first), if the user agrees"
+        no = refusal(lambda: rename_source_check(path))
+        return f"{ONLY_AGENT}: {no}" if no else f"rename_note: rename {path} (dry_run first), if the user agrees"
+    if code in ("topic-row-missing-folder", "no-index-row", "topic-row-no-about", "unreadable-row"):
+        return f"write_note: read_note {path}, then correct the row, if the user agrees"
+    return f"write_note: read_note {path}, then fix it, if the user agrees"
+
+
+def with_fixes(v: Path, result: dict) -> dict:
+    problem = refusal(lambda: writable(v))
+    for g in result.get("workspaces", []):
+        for f in g.get("findings", []):
+            f["fix"] = fix_hint(v, f, problem)
+    return result
+
+
 def scan_workspace(args: dict) -> dict:
     v = vault()
     flags = ["--workspace", scan_target(v, args["workspace"])] if args.get("workspace") not in (None, "") else []
@@ -509,9 +568,10 @@ def scan_workspace(args: dict) -> dict:
     if r.returncode != 0:
         raise ToolError((r.stderr or r.stdout).strip() or f"scan failed (exit {r.returncode})")
     try:
-        return json.loads(r.stdout)
+        result = json.loads(r.stdout)
     except ValueError:
         raise ToolError("the scan printed something that is not JSON") from None
+    return with_fixes(v, result) if isinstance(result, dict) else result
 
 
 def committed(v: Path, rel: str) -> bool:

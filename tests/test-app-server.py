@@ -668,6 +668,71 @@ r = session([INIT, call(1, "scan_workspace", workspace="Projects/Kitchen")],
             env={**vault_env(v), "DEVWB_APP_CLI": str(FAIL_STUB)})
 check(r[1]["result"]["isError"] and "scan exploded" in text(r[1]), "a CLI failure passes through as the tool error", text(r[1]))
 
+section("scan fix hints")
+sys.path.insert(0, str(ROOT / "app"))
+import server as srv  # noqa: E402
+
+hv = make_vault("hints")
+(hv / ".dev-workbook.json").write_text('{"unmanaged": ["HouseStyles"]}')
+(hv / "HouseStyles").mkdir()
+(hv / "Home.md").write_text("# Home\n")
+NOTE = "Projects/Kitchen/Notes/Tile.md"
+
+
+def hint(vault: Path, path: str, code: str, detail: str = "x", **extra: object) -> str:
+    f = {"path": path, "code": code, "detail": detail, **extra}
+    return srv.fix_hint(vault, f, srv.refusal(lambda: srv.writable(vault)))
+
+
+import re  # noqa: E402
+src = (ROOT / "hooks" / "vault_maintain.py").read_text()
+lint_src = src[src.index("def lint_findings"):src.index("def parse_version")]
+lint_codes = set(re.findall(r'report\(n, "([a-z-]+)"', lint_src)) | {"bad-name", "legacy-name"}
+scan_codes = {"stale-index", "stale-meta", "index-blocked", "unmaintainable-meta", "topic-row-missing-folder",
+              "no-index-row", "topic-row-no-about", "unreadable-row", "no-index", "error"}
+check(len(lint_codes) >= 16, "the lint codes are read from the maintainer", str(lint_codes))
+gaps = [c for c in sorted(lint_codes | scan_codes) if not hint(hv, NOTE, c)]
+check(not gaps, "every lint and scan code maps to a hint", str(gaps))
+check(hint(hv, NOTE, "hard-wrap").startswith("write_note:"), "a content finding in a writable note gets write_note")
+check(hint(hv, "Projects/Kitchen/Stray.md", "root-stray").startswith("rename_note:"), "a stray note in a workspace root gets rename_note")
+check(hint(hv, "Projects/Kitchen/Tickets Index.md", "legacy-name", "pre-2.0 name — rename to TicketsIndex.md and update links")
+      .startswith("rename_note:"), "a legacy-named note in a workspace root gets rename_note")
+check(hint(hv, "Projects/Kitchen/Tickets Index.md", "legacy-name", "pre-2.0 generated index — delete it; it is regenerated")
+      .startswith(srv.ONLY_AGENT), "a legacy generated index to delete is for a coding agent: the app deletes only Resources/")
+for what, path, code in (("a vault-root file", "Home.md", "bad-name"),
+                         ("an Overview", "Projects/Kitchen/Overview.md", "dup-name"),
+                         ("a generated index", "Projects/Kitchen/TopicIndex.md", "index-blocked"),
+                         ("a generated index (content code)", "Projects/Kitchen/ThreadsIndex.md", "hard-wrap"),
+                         ("a log", "Projects/Kitchen/Log/2026-01-01.md", "log-stacked"),
+                         ("ProgressLog.md", "Projects/Kitchen/ProgressLog.md", "hard-wrap"),
+                         ("TasksArchive.md", "TasksArchive.md", "hard-wrap"),
+                         ("an unmanaged-folder note", "HouseStyles/Style.md", "hard-wrap"),
+                         ("a workspace folder", "Projects/Bad_Name/", "bad-name"),
+                         ("a note outside the synced folders", "Elsewhere/N.md", "hard-wrap")):
+    h = hint(hv, path, code)
+    check(h.startswith(srv.ONLY_AGENT) and len(h) > len(srv.ONLY_AGENT) + 5, f"{what} gets the coding-agent hint with a reason", h)
+check(hint(hv, "Projects/Kitchen/Notes/Tile.md", "bad-name", path_changed=True).startswith(srv.ONLY_AGENT),
+      "a path the scan had to clean gets the coding-agent hint")
+check(hint(hv, NOTE, "stale-index") == srv.REGENERATED and "next syncs after a write" in srv.REGENERATED
+      and "session end" in srv.REGENERATED, "freshness findings say they are regenerated")
+check(hint(hv, NOTE, "a-new-code").startswith("write_note:") and hint(hv, "Projects/Kitchen/Log/2026-01-01.md", "a-new-code")
+      .startswith(srv.ONLY_AGENT), "an unknown code gets write_note only where write_note would accept the path")
+
+unconsented = TMP / "unconsented"
+(unconsented / "Projects" / "Kitchen" / "Notes").mkdir(parents=True)
+(unconsented / "Stray.md").write_text("# s\n")
+newer = make_vault("hints-newer")
+(newer / "Projects" / ".dev-workbook-version").write_text("99.0.0\n")
+for what, vv in (("an unconsented vault", unconsented), ("a vault managed by a newer version", newer)):
+    hs = [hint(vv, NOTE, c) for c in ("hard-wrap", "bad-name", "root-stray", "a-new-code")]
+    check(all(h.startswith(srv.ONLY_AGENT) for h in hs), f"every write hint becomes the coding-agent hint in {what}", str(hs))
+check(hint(newer, NOTE, "stale-meta") == srv.REGENERATED, "freshness hints stay as they are there")
+
+# End to end: the tool attaches a fix to each finding.
+r = session([INIT, call(1, "scan_workspace", workspace="Projects/Kitchen")], env=senv)
+fx = {f["code"]: f["fix"] for g in payload(r[1])["workspaces"] for f in g["findings"]}
+check(fx.get("bad-name", "").startswith("rename_note:"), "scan_workspace attaches a fix to each finding", str(fx))
+
 section("delete_note")
 
 
