@@ -468,6 +468,52 @@ def rename_note(args: dict) -> dict:
     return out
 
 
+def fold(name: str) -> str:
+    import unicodedata
+    return unicodedata.normalize("NFC", name).casefold()
+
+
+def scan_target(v: Path, arg: object) -> str:
+    """The topic workspace `arg` names, as 'Projects/<Name>' spelled as the folder is on disk."""
+    if not isinstance(arg, str) or not arg.strip():
+        raise ToolError("`workspace` must be 'Projects/<Name>', a topic workspace from list_workspaces")
+    parts = PurePosixPath(arg.strip().replace("\\", "/")).parts
+    if len(parts) != 2 or parts[0].casefold() != "projects":
+        raise ToolError(f"{quote(arg)} is not 'Projects/<Name>': pass a topic workspace from list_workspaces")
+    key = fold(parts[1])
+    _rel, text = workspace_context.read_index(v)
+    main, trial, _notes, _unread = workspace_context.parse_index(text)
+    topics = [w for w, _about in workspace_context.parse_topics(text)]
+    if any(fold(w.split("/", 1)[1]) == key for w in topics):
+        try:
+            disk = sorted(p.name for p in (v / "Projects").iterdir() if fold(p.name) == key and p.is_dir())
+        except OSError:
+            disk = []
+        if not disk:
+            raise ToolError(f"{quote(arg)} is listed as a topic workspace but has no folder: scan with no "
+                            "`workspace` to see what the index and folders disagree on")
+        return "Projects/" + (parts[1] if parts[1] in disk else disk[0])
+    if any(fold(r.workspace.split("/", 1)[1]) == key for r in (*main, *trial)):
+        raise ToolError(f"{quote(arg)} is a repo workspace: the app scans only topic workspaces. Run "
+                        "`dev-workbook lint` in a coding agent to check it")
+    raise ToolError(f"{quote(arg)} is not a topic workspace in list_workspaces")
+
+
+def scan_workspace(args: dict) -> dict:
+    v = vault()
+    flags = ["--workspace", scan_target(v, args["workspace"])] if args.get("workspace") not in (None, "") else []
+    # Read-only: it takes the vault lock so the app's own sync cannot run mid-scan, and it never
+    # marks the vault as written.
+    with VaultLock(v):
+        r = cli("scan", "--vault", str(v), *flags)
+    if r.returncode != 0:
+        raise ToolError((r.stderr or r.stdout).strip() or f"scan failed (exit {r.returncode})")
+    try:
+        return json.loads(r.stdout)
+    except ValueError:
+        raise ToolError("the scan printed something that is not JSON") from None
+
+
 def committed(v: Path, rel: str) -> bool:
     """git tracks the note and it has no staged or unstaged changes."""
     return git_out(v, "--literal-pathspecs", "ls-files", "--error-unmatch", "--", rel) is not None \
@@ -753,6 +799,16 @@ TOOLS: dict[str, tuple[Tool, str, dict, list[str]]] = {
                     {"path": {"type": "string", "description": "Vault-relative path under Resources/, ending in .md."},
                      "dry_run": {"type": "boolean", "description": "true: change nothing, say what would happen."}},
                     ["path"]),
+    "scan_workspace": (scan_workspace,
+                       "Check a topic workspace's health. Run it when the user asks to check or tidy a topic "
+                       "workspace (or all of them): it reports note-format findings, index rows that don't "
+                       "match folders, and stale generated indexes, with counts. Show the user the counts, then "
+                       "the findings; fix a finding only with the user's go-ahead, one note at a time, using the "
+                       "tool its `fix` names. Read-only; it writes nothing. Topic workspaces only: for a repo "
+                       "workspace the user runs `dev-workbook lint` in a coding agent.",
+                       {"workspace": {"type": "string", "description": "'Projects/<Name>' of a topic workspace from "
+                                      "list_workspaces; omit to scan every topic workspace."}},
+                       []),
     "create_workspace": (create_workspace,
                          "Create a topic workspace: one for a subject or project with no code repo, so "
                          "chats about it share one durable record (Overview, Next up, log, notes). Only "
