@@ -1263,13 +1263,23 @@ def missing_sections(n: Note) -> list[str]:
     return [label for pat, label in want if not re.search(pat, body, re.M | re.I)]
 
 
+def render_finding(path: str, code: str, detail: str) -> str:
+    return f"{path}: {code} — {detail}"
+
+
 def lint(root: Path, cfg: Config, notes: list[Note], names: VaultNames, vault: Path) -> list[str]:
     """Every way the workspace breaks its note-format contract, one line per note and problem."""
-    out: list[str] = []
+    return [render_finding(*f) for f in lint_findings(root, cfg, notes, names, vault)]
+
+
+def lint_findings(root: Path, cfg: Config, notes: list[Note], names: VaultNames,
+                  vault: Path) -> list[tuple[str, str, str]]:
+    """lint(), structured: one (path, code, detail) per note and problem."""
+    out: list[tuple[str, str, str]] = []
     by_name = {n.name: n for n in notes}
 
     def report(n: Note, code: str, detail: str) -> None:
-        out.append(f"{n.path.relative_to(vault).as_posix()}: {code} — {detail}")
+        out.append((n.path.relative_to(vault).as_posix(), code, detail))
 
     for n in sorted(notes, key=lambda n: n.path):
         stray = False
@@ -1578,18 +1588,23 @@ LEGACY_VAULT = {
 
 
 def lint_vault_level(vault: Path, workspaces: list[Path]) -> list[str]:
-    """Naming outside the workspaces: every note in the vault is PascalCase, and so are the
+    return [render_finding(*f) for f in lint_vault_level_findings(vault, workspaces)]
+
+
+def lint_vault_level_findings(vault: Path, workspaces: list[Path]) -> list[tuple[str, str, str]]:
+    """lint_vault_level(), structured. Naming outside the workspaces: every note in the vault is PascalCase, and so are the
     workspace folders. `Archived/` is expendable by design and is not checked, and neither are the
     folders .dev-workbook.json lists as unmanaged: they belong to someone else (a profile that names
     its templates by file breaks when one is renamed)."""
     unmanaged = vault_settings.unmanaged(vault)
-    out: list[str] = []
+    out: list[tuple[str, str, str]] = []
     for ws in workspaces:
         if ws != vault:
             problem = pascal_problem(ws.name)
             if problem:
-                out.append(f"{ws.relative_to(vault).as_posix()}/: bad-name — workspace folder: {problem}"
-                           " (rename it, its WorkspaceIndex row, its Contributions note and links)")
+                out.append((f"{ws.relative_to(vault).as_posix()}/", "bad-name",
+                            f"workspace folder: {problem}"
+                            " (rename it, its WorkspaceIndex row, its Contributions note and links)"))
     for p in sorted(vault.rglob("*.md")):
         rel = p.relative_to(vault)
         if any(part.startswith(".") for part in rel.parts) or rel.parts[0] in ("Archived", *unmanaged):
@@ -1598,13 +1613,14 @@ def lint_vault_level(vault: Path, workspaces: list[Path]) -> list[str]:
             continue
         key = rel.as_posix()
         if key in LEGACY_VAULT:
-            out.append(f"{key}: legacy-name — pre-2.0 name — rename to {LEGACY_VAULT[key]} and update links")
+            out.append((key, "legacy-name",
+                        f"pre-2.0 name — rename to {LEGACY_VAULT[key]} and update links"))
             continue
         if LOG_NAME.match(p.stem):
             continue
         problem = pascal_problem(p.stem.removesuffix(DRAWING_SUFFIX))
         if problem:
-            out.append(f"{key}: bad-name — {problem}")
+            out.append((key, "bad-name", problem))
     return out
 
 
