@@ -351,10 +351,14 @@ try:
     kinds = sorted(c for _w, c in index_codes(res))
     check("topic-row-no-about" in kinds, "topic-row-no-about for an empty About cell", str(kinds))
 
-    v11 = make_vault(tmp / "l", INDEX + "\n## Notes\n\n| a | b |\n|--|--|\n| nothing here | x |\n")
+    v11 = make_vault(tmp / "l", INDEX.replace("[[Projects/RepoWs/Overview]] |\n", "[[Projects/RepoWs/Overview]] |\n"
+                                              "| `~/code/x` | no link |\n")
+                     + "\n## Notes\n\n| a | b |\n|--|--|\n| nothing here | x |\n")
     res = scan(v11)
     bad = [f for g in res["workspaces"] for f in g["findings"] if f["code"] == "unreadable-row"]
-    check(len(bad) == 1 and "line 18" in bad[0]["detail"], "unreadable-row quotes the row's line number", str(bad))
+    check(len(bad) == 1 and "line 6:" in bad[0]["detail"], "unreadable-row quotes the row's line number", str(bad))
+    check(not any("line 19:" in f["detail"] for f in bad),
+          "a legend table in another section is not read as workspace rows", str(bad))
 
     v12 = make_vault(tmp / "m")
     (v12 / "Projects" / "WorkspaceIndex.md").unlink()
@@ -421,6 +425,153 @@ try:
     res = scan(v18)
     check(all(not fresh_codes(res, g["workspace"]) for g in res["workspaces"]) and "99.0.0" in res.get("note", ""),
           "a vault recording a newer plugin version has no freshness findings and says why", str(res.get("note")))
+
+    # -----------------------------------------------------------------------------------------
+    section("Edge cases")
+    import unicodedata
+    import vault_maintain as vm
+
+    # A symlink spelled in another Unicode form than the argument is still caught by its own name.
+    v19 = make_vault(tmp / "t")
+    nfd = unicodedata.normalize("NFD", "Café")
+    (v19 / "Projects" / nfd).symlink_to(v19 / "Projects" / "Talks")
+    r = cli("scan", "--workspace", "Projects/" + unicodedata.normalize("NFC", "Café"), vault=v19)
+    check(r.returncode == 1 and "symlink" in r.stderr, "a symlink spelled differently from the argument is refused",
+          r.stderr + r.stdout[:200])
+
+    # A symlinked .vault-config.json is not a workspace's config: it could point anywhere.
+    v20 = make_vault(tmp / "u", INDEX + "| [[Projects/Evil/Overview]] | evil |\n")
+    evil = v20 / "Projects" / "Evil"
+    write(evil / "Overview.md", "# Evil\n")
+    write(tmp / "u" / "outside.json", config("evil"))
+    (evil / ".vault-config.json").symlink_to(tmp / "u" / "outside.json")
+    r = cli("scan", "--workspace", "Projects/Evil", vault=v20)
+    check(r.returncode == 1 and "symlink" in r.stderr, "--workspace refuses a workspace whose config is a symlink", r.stderr)
+    res = scan(v20)
+    missing = [f["detail"] for g in res["workspaces"] for f in g["findings"] if f["code"] == "topic-row-missing-folder"]
+    check(any("Projects/Evil" in d and "no .vault-config.json" in d for d in missing)
+          and "Projects/Evil" not in [g["workspace"] for g in res["workspaces"] if any(f["code"] == "bad-name" for f in g["findings"])],
+          "a topic row whose folder's config is a symlink is reported, and the folder is not scanned", str(missing))
+
+    # A folder the scan may not read gives findings, not a traceback.
+    if hasattr(os, "geteuid") and os.geteuid() != 0:
+        v21 = make_vault(tmp / "v")
+        locked = v21 / "Projects" / "Talks"
+        os.chmod(locked, 0o000)
+        try:
+            r_all = cli("scan", vault=v21)
+            r_one = cli("scan", "--workspace", "Projects/Talks", vault=v21)
+        finally:
+            os.chmod(locked, 0o755)
+        ok = r_all.returncode == 0 and "Traceback" not in r_all.stderr
+        res = json.loads(r_all.stdout) if ok else {}
+        check(ok and any(f["code"] == "topic-row-missing-folder" and "Projects/Talks" in f["detail"]
+                         for g in res.get("workspaces", []) for f in g["findings"]),
+              "an unreadable workspace folder is reported as unusable, and the scan still prints JSON",
+              r_all.stderr[-300:] + r_all.stdout[:300])
+        check(r_one.returncode == 1 and "Traceback" not in r_one.stderr and len(r_one.stderr.strip().splitlines()) == 1,
+              "--workspace on an unreadable folder is refused in one line", r_one.stderr[-300:])
+
+    # A note that is not UTF-8 text is skipped, not the end of its workspace's scan.
+    v22 = make_vault(tmp / "w")
+    (v22 / "Projects" / "Talks" / "Notes" / "Binary.md").write_bytes(b"\xff\xfe\x00junk\x80")
+    res = scan(v22)
+    talks = group(res, "Projects/Talks")["findings"]
+    check(not any(f["code"] == "error" for f in talks), "a non-UTF-8 note does not turn its workspace into an error",
+          str(talks))
+    r = cli("maintain", vault=v22)
+    check(r.returncode == 0 and "Traceback" not in r.stderr, "and maintain skips it too", r.stderr[-300:])
+
+    # The dry write mirrors a real one: a read-only index can still be replaced, a folder cannot.
+    v23 = make_vault(tmp / "x")
+    topic = v23 / "Projects" / "Talks" / "TopicIndex.md"
+    topic.write_text(topic.read_text() + "\nstale\n")
+    os.chmod(topic, 0o444)
+    threads = v23 / "Projects" / "Talks" / "ThreadsIndex.md"
+    threads.unlink()
+    threads.mkdir()
+    try:
+        talks = fresh_codes(scan(v23), "Projects/Talks")
+    finally:
+        os.chmod(topic, 0o644)
+    check(("Projects/Talks/TopicIndex.md", "stale-index") in talks
+          and ("Projects/Talks/TopicIndex.md", "index-blocked") not in talks,
+          "a read-only generated index is stale, not blocked: the folder takes the new file", str(talks))
+    check(("Projects/Talks/ThreadsIndex.md", "index-blocked") in talks, "a folder at an index's path is blocked", str(talks))
+
+    # Two workspace folders whose names fold the same, where the filesystem allows them.
+    v24 = make_vault(tmp / "y")
+    try:
+        make_workspace(v24, "talks")
+        distinct = len([c for c in (v24 / "Projects").iterdir() if c.name.lower() == "talks"]) == 2
+    except OSError:
+        distinct = False
+    if distinct:
+        res = scan(v24)
+        codes = [(g["workspace"], f["code"], f["detail"]) for g in res["workspaces"] for f in g["findings"]
+                 if f["code"] in ("no-index-row", "topic-row-missing-folder")]
+        check(any(w == "Projects/talks" and c == "no-index-row" and "no row can name" in d for w, c, d in codes)
+              and not any(c == "topic-row-missing-folder" for _w, c, _d in codes),
+              "a case-variant workspace folder is reported, and the row's folder is the one scanned", str(codes))
+
+    # The vault-wide name table is built once, and when it fails every workspace says why.
+    v25 = make_vault(tmp / "z")
+    real_scan, calls = vm.VaultNames.scan, []
+
+    def counting(vault):
+        calls.append(vault)
+        return real_scan(vault)
+
+    vm.VaultNames.scan = counting
+    try:
+        ws_scan.scan(v25.resolve())
+    finally:
+        vm.VaultNames.scan = real_scan
+    check(len(calls) == 1, "the vault-wide name table is built once per scan", str(len(calls)))
+
+    def failing(vault):
+        raise OSError(f"cannot list {vault}/Projects")
+
+    vm.VaultNames.scan = failing
+    try:
+        res = ws_scan.scan(v25.resolve())
+    finally:
+        vm.VaultNames.scan = real_scan
+    errs = {g["workspace"]: [f["detail"] for f in g["findings"] if f["code"] == "error"] for g in res["workspaces"]
+            if g["workspace"] != "(index)"}
+    check(set(errs) >= {"Projects/Kitchen", "Projects/Talks"}
+          and all(d and "note names failed" in d[0] for w, d in errs.items() if w in ("Projects/Kitchen", "Projects/Talks")),
+          "a failed name table gives each workspace an error saying so", str(errs))
+    check(not any(str(v25.resolve()) in d for ds in errs.values() for d in ds),
+          "error text never carries the vault's absolute path", str(errs))
+
+    # The index checks run inside the budget, and their failure does not hide the workspaces.
+    real_index = ws_scan.index_findings
+    ws_scan.index_findings = lambda vault, projects: 1 / 0
+    try:
+        res = ws_scan.scan(v25.resolve())
+    finally:
+        ws_scan.index_findings = real_index
+    idx = [f for g in res["workspaces"] if g["workspace"] == "(index)" for f in g["findings"]]
+    check(any(f["code"] == "error" and "index checks failed" in f["detail"] for f in idx)
+          and any(g["workspace"] == "Projects/Kitchen" for g in res["workspaces"]),
+          "a failed index check is one error, and the workspaces still report", str(idx))
+
+    # An ambiguous-link detail is cut as lint cuts it, then the pointer comes off.
+    path = "Projects/Kitchen/Notes/N.md"
+    for n in (20, 330, 360, 500):
+        detail = "x" * n + ws_scan.POINTER
+        lint_line = vm.one_line(vm.render_finding(path, "ambiguous-link", detail), ws_scan.LINE_CAP)
+        mine = rendered([ws_scan.finding(path, "ambiguous-link", detail)])[0]
+        expect = lint_line.replace(ws_scan.POINTER, "")
+        check(len(mine) <= ws_scan.LINE_CAP and "(scripts" not in mine and "qualify_links" not in mine
+              and (mine == expect or (mine.endswith("…") and lint_line.startswith(mine[:-1]))),
+              f"an ambiguous-link detail of {n} characters is capped as lint caps it, pointer removed", mine[-60:])
+
+    # The fold is canonical: casefold can leave text that is not NFC.
+    for ch in ("\u01f0", "\u0390", "\u1e96"):
+        f = ws_scan.folded(ch)
+        check(f == unicodedata.normalize("NFC", f), f"the fold of U+{ord(ch):04X} is NFC", repr(f))
 finally:
     shutil.rmtree(tmp, ignore_errors=True)
 
