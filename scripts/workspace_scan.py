@@ -20,7 +20,10 @@ from __future__ import annotations
 
 import argparse
 import json
+import signal
 import sys
+import threading
+import time
 import unicodedata
 from pathlib import Path
 
@@ -32,6 +35,13 @@ import vault_settings  # noqa: E402
 import workspace_context as wc  # noqa: E402
 from dev_workbook_paths import resolve_vault  # noqa: E402
 
+BUDGET = 90.0             # the whole scan, under the app's 120 s timeout for a CLI call
+PER_WORKSPACE = 50        # findings shown for one workspace
+TOTAL = 200               # findings shown in all
+# Codes that come first: what the scan itself found about the workspace's upkeep, ahead of the
+# note-format findings lint reports.
+FIRST = {"stale-index", "stale-meta", "index-blocked", "unmaintainable-meta", "topic-row-missing-folder",
+         "no-index-row", "topic-row-no-about", "unreadable-row", "no-index", "error"}
 LINE_CAP = 400            # `dev-workbook lint` cuts each printed line to this many characters
 POINTER = " (scripts/qualify_links.py does this)"
 
@@ -144,6 +154,40 @@ def lint_workspace(vault: Path, ws: Path, names: vm.VaultNames, all_ws: list[Pat
 
 # --- the scan ----------------------------------------------------------------------------------
 
+def timer_available() -> bool:
+    return hasattr(signal, "setitimer") and threading.current_thread() is threading.main_thread()
+
+
+def slice_for(remaining: float, left: int) -> float:
+    """What one workspace may take: an even share of what is left, so a slow one cannot starve the
+    rest, and what a quick one leaves over goes to those after it."""
+    return remaining / left
+
+
+def error(ws_rel: str, detail: str) -> dict:
+    return finding(f"{ws_rel}/", "error", detail)
+
+
+def order(findings: list[dict]) -> list[dict]:
+    return sorted(findings, key=lambda f: f["code"] not in FIRST)      # stable
+
+
+def limit(groups: list[dict]) -> tuple[list[dict], int, int]:
+    """Order, cap and count: workspaces with upkeep findings first, each showing at most PER_WORKSPACE
+    findings, the whole result at most TOTAL. `total` and `shown` say what was left out."""
+    for g in groups:
+        g["findings"] = order(g["findings"])
+    groups = sorted(groups, key=lambda g: not any(f["code"] in FIRST for f in g["findings"]))
+    room, total = TOTAL, 0
+    for g in groups:
+        g["total"] = len(g["findings"])
+        total += g["total"]
+        g["findings"] = g["findings"][:min(PER_WORKSPACE, room)]
+        g["shown"] = len(g["findings"])
+        room -= g["shown"]
+    return groups, total, TOTAL - room
+
+
 def scan(vault: Path, workspace: str | None = None) -> dict:
     projects = projects_dir(vault)
     if workspace is not None:
@@ -156,14 +200,37 @@ def scan(vault: Path, workspace: str | None = None) -> dict:
             if key in folders and key not in seen:
                 seen.add(key)
                 targets.append(projects / folders[key])
-    names = vm.VaultNames.scan(vault)
-    all_ws = vm.find_workspaces(vault)
-    groups = []
-    for ws in targets:
-        groups.append({"workspace": ws.relative_to(vault).as_posix(),
-                       "findings": lint_workspace(vault, ws, names, all_ws)})
-    return {"vault": str(vault), "scope": "all" if workspace is None else groups[0]["workspace"],
-            "workspaces": groups}
+    notes: list[str] = []
+    timed = timer_available()
+    if not timed:
+        notes.append("This scan has no time limit here: no interval timer is available, so a slow "
+                     "vault can take as long as it takes.")
+    deadline = time.monotonic() + BUDGET
+    groups: list[dict] = []
+    names = all_ws = None
+    for i, ws in enumerate(targets):
+        rel = ws.relative_to(vault).as_posix()
+        remaining = deadline - time.monotonic()
+        if timed and remaining <= 0:
+            groups.append({"workspace": rel, "findings": [error(
+                rel, f"not scanned: the scan's {BUDGET:g} s time budget ran out before it reached this workspace")]})
+            continue
+        try:
+            with vm.time_limit(slice_for(remaining, len(targets) - i) if timed else 1e9):
+                if names is None:
+                    names, all_ws = vm.VaultNames.scan(vault), vm.find_workspaces(vault)
+                found = lint_workspace(vault, ws, names, all_ws)
+        except vm.Overrun:
+            found = [error(rel, "scan stopped: this workspace ran out of its share of the time budget")]
+        except Exception as exc:                       # noqa: BLE001 - one workspace must not hide the rest
+            found = [error(rel, f"{type(exc).__name__}: {exc}")]
+        groups.append({"workspace": rel, "findings": found})
+    groups, total, shown = limit(groups)
+    out = {"vault": str(vault), "scope": "all" if workspace is None else groups[0]["workspace"],
+           "total": total, "shown": shown, "workspaces": groups}
+    if notes:
+        out["note"] = " ".join(notes)
+    return out
 
 
 def main(argv: list[str] | None = None) -> int:

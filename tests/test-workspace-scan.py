@@ -12,6 +12,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -201,6 +202,103 @@ try:
         r = cli("scan", *args, vault=v2)
         check(r.returncode == 1 and "symlink" in r.stderr, f"refuses a symlinked Projects/ ({' '.join(args) or 'all'})",
               r.stderr)
+
+    # -----------------------------------------------------------------------------------------
+    section("Guards")
+    v3 = make_vault(tmp / "c")
+    write(v3 / "Projects" / "Kitchen" / ".vault-config.json", "{not json")
+    res = scan(v3)
+    kit = group(res, "Projects/Kitchen")["findings"]
+    check([f["code"] for f in kit] == ["error"], "a broken .vault-config.json yields an error finding", str(kit))
+    check(group(res, "Projects/Talks")["total"] == 0 and group(res, "Projects/Talks")["findings"] == [],
+          "the other workspaces still report")
+
+    v4 = make_vault(tmp / "d")
+    make_workspace(v4, "Third")
+    write(v4 / "Projects" / "WorkspaceIndex.md", INDEX + "| [[Projects/Third/Overview]] | Third |\n")
+    real_lint, real_budget, real_slice = ws_scan.lint_workspace, ws_scan.BUDGET, ws_scan.slice_for
+
+    def slow(vault, ws, names, all_ws):
+        if ws.name == "Kitchen":
+            time.sleep(10)
+        return real_lint(vault, ws, names, all_ws)
+
+    ws_scan.lint_workspace, ws_scan.BUDGET = slow, 0.5
+    ws_scan.slice_for = lambda remaining, left: remaining      # the running workspace takes it all
+    try:
+        t0 = time.monotonic()
+        res = ws_scan.scan(v4.resolve())
+        took = time.monotonic() - t0
+    finally:
+        ws_scan.lint_workspace, ws_scan.BUDGET, ws_scan.slice_for = real_lint, real_budget, real_slice
+    by = {g["workspace"]: g["findings"] for g in res["workspaces"]}
+    check(took < 5 and [f["code"] for f in by["Projects/Kitchen"]] == ["error"]
+          and "ran out" in by["Projects/Kitchen"][0]["detail"],
+          "a forced overrun yields an error for the running workspace", str(by["Projects/Kitchen"]))
+    check(all([f["code"] for f in by[w]] == ["error"] and "not scanned" in by[w][0]["detail"]
+              for w in ("Projects/Talks", "Projects/Third")),
+          "and an error for every workspace not reached", str(by))
+
+    # Caps, ordering and counts.
+    v5 = tmp / "e" / "vault"
+    rows = ""
+    for n in range(5):
+        make_workspace(v5, f"Ws{n}", {f"Notes/bad_{i}.md": "# B\n\nx\n" for i in range(60)})
+        rows += f"| [[Projects/Ws{n}/Overview]] | About {n} |\n"
+    write(v5 / "Projects" / "Ws4" / ".vault-config.json", "{broken")
+    write(v5 / "Projects" / "WorkspaceIndex.md", "# I\n\n## Topic workspaces\n\n| W | A |\n|---|---|\n" + rows)
+    res = scan(v5)
+    shown = [g["shown"] for g in res["workspaces"]]
+    check(res["workspaces"][0]["workspace"] == "Projects/Ws4" and res["workspaces"][0]["findings"][0]["code"] == "error",
+          "workspaces with upkeep findings come first", str([g["workspace"] for g in res["workspaces"]]))
+    check(all(g["shown"] <= 50 for g in res["workspaces"]) and res["shown"] == sum(shown) == 200 and shown == [1, 50, 50, 50, 49],
+          "each workspace shows at most 50 and the total follows", str(shown))
+    check(res["total"] == 1 + 4 * 60 and all(g["total"] == len(g["findings"]) or g["total"] > g["shown"] for g in res["workspaces"]),
+          "total counts what was left out", str((res["total"], shown)))
+    big = tmp / "f" / "vault"
+    rows = ""
+    for n in range(5):
+        make_workspace(big, f"Ws{n}", {f"Notes/bad_{i}.md": "# B\n\nx\n" for i in range(60)})
+        rows += f"| [[Projects/Ws{n}/Overview]] | About {n} |\n"
+    write(big / "Projects" / "WorkspaceIndex.md", "# I\n\n## Topic workspaces\n\n| W | A |\n|---|---|\n" + rows)
+    res = scan(big)
+    check(res["shown"] == 200 and res["total"] == 300 and [g["shown"] for g in res["workspaces"]] == [50, 50, 50, 50, 0],
+          "the whole result shows at most 200", str((res["shown"], res["total"], [g["shown"] for g in res["workspaces"]])))
+
+    # Output is data: control characters never reach the result, and the path says it was changed.
+    v6 = make_vault(tmp / "g")
+    write(v6 / "Projects" / "Talks" / "Notes" / "Bad\x07\nName.md", "# B\n\nx\n")
+    r = cli("scan", "--workspace", "Projects/Talks", vault=v6)
+    res = json.loads(r.stdout)
+    hit = [f for f in res["workspaces"][0]["findings"] if "Name.md" in f["path"]]
+    check(bool(hit) and all(c.isprintable() for f in hit for c in f["path"] + f["detail"]) and hit[0].get("path_changed") is True,
+          "a note named with control characters comes out on one line, marked as changed", str(hit))
+    check(all("path_changed" not in f for g in scan(v6)["workspaces"] for f in g["findings"] if "Name.md" not in f["path"]),
+          "other paths are not marked")
+
+    # Nothing changes: not the files, not git's view of them.
+    v7 = make_vault(tmp / "h")
+    for args in (("init", "-q"), ("add", "-A"), ("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "x")):
+        subprocess.run(["git", "-C", str(v7), *args], check=True, capture_output=True)
+    snap = {p: (p.read_bytes(), p.stat().st_mtime_ns) for p in v7.rglob("*") if p.is_file() and ".git" not in p.parts}
+    status = subprocess.run(["git", "-C", str(v7), "status", "--porcelain"], capture_output=True, text=True).stdout
+    scan(v7)
+    after = {p: (p.read_bytes(), p.stat().st_mtime_ns) for p in v7.rglob("*") if p.is_file() and ".git" not in p.parts}
+    status2 = subprocess.run(["git", "-C", str(v7), "status", "--porcelain"], capture_output=True, text=True).stdout
+    check(snap == after and status == status2 == "", "the vault tree and git status are unchanged after a scan")
+
+    # Size: a 1,500-note vault scans every topic without touching the budget.
+    v8 = tmp / "i" / "vault"
+    rows = ""
+    for n in range(4):
+        make_workspace(v8, f"Big{n}", {f"Notes/Note{n}x{i}.md": f"# Note {i}\n\nSee [[Note{n}x{(i + 1) % 375}]].\n" for i in range(375)})
+        rows += f"| [[Projects/Big{n}/Overview]] | About {n} |\n"
+    write(v8 / "Projects" / "WorkspaceIndex.md", "# I\n\n## Topic workspaces\n\n| W | A |\n|---|---|\n" + rows)
+    t0 = time.monotonic()
+    res = scan(v8)
+    took = time.monotonic() - t0
+    check(len(res["workspaces"]) == 4 and not any(f["code"] == "error" for g in res["workspaces"] for f in g["findings"])
+          and took < ws_scan.BUDGET / 3, "a 1,500-note vault scans all topics inside the budget", f"{took:.1f}s")
 finally:
     shutil.rmtree(tmp, ignore_errors=True)
 
