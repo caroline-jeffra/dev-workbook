@@ -604,6 +604,70 @@ r = session([INIT, call(1, "rename_note", path="Resources/Note.md", new_path="Re
 check(r[1]["result"]["isError"] and "99.0.0" in text(r[1]) and (v9 / "Resources/Note.md").exists(),
       "a vault claimed by a newer plugin refuses renames", text(r[1]))
 
+section("scan_workspace")
+v = make_vault("scan")
+(v / "Projects" / "WorkspaceIndex.md").write_text(
+    (v / "Projects" / "WorkspaceIndex.md").read_text()
+    + "\n## Topic workspaces\n\n| Workspace | About |\n|---|---|\n| [[Projects/Kitchen/Overview]] | Kitchen |\n"
+    "| [[Projects/Talks/Overview]] | Talks |\n")
+for name, extra in (("Kitchen", {"Notes/bad_name.md": "# Bad\n\nx\n"}), ("Talks", {})):
+    wsd = v / "Projects" / name
+    (wsd / "Notes").mkdir(parents=True)
+    (wsd / ".vault-config.json").write_text(json.dumps({"project": name.lower(), "topics": {}}))
+    (wsd / "Overview.md").write_text(f"# {name}\n")
+    (wsd / "ProgressLog.md").write_text(f"# {name} progress\n")
+    for rel, body in extra.items():
+        (wsd / rel).write_text(body)
+before = tree(v)
+ARGS_STUB = TMP / "args-stub"
+ARGS_STUB.write_text(f"""#!/bin/bash
+case "$1" in
+  start|end) exit 0 ;;
+  scan) echo "$@" >> "$ARGS_LOG" ;;
+esac
+exec python3 "{ROOT / 'bin' / 'dev-workbook'}" "$@"
+""")
+ARGS_STUB.chmod(0o755)
+FAIL_STUB = TMP / "fail-stub"
+FAIL_STUB.write_text("#!/bin/bash\ncase \"$1\" in start|end) exit 0 ;; *) echo 'scan exploded' >&2; exit 1 ;; esac\n")
+FAIL_STUB.chmod(0o755)
+args_log = TMP / "args.log"
+senv = {**vault_env(v), "DEVWB_APP_CLI": str(ARGS_STUB), "ARGS_LOG": str(args_log)}
+r = session([INIT, call(1, "scan_workspace", workspace="Projects/Kitchen"), call(2, "scan_workspace"),
+             call(3, "scan_workspace", workspace="projects/kitchen"),
+             call(4, "scan_workspace", workspace="Projects/Alpha"), call(5, "scan_workspace", workspace="Projects/Nope"),
+             call(6, "scan_workspace", workspace="Projects/Kitchen/Notes")], env=senv)
+one = payload(r[1])
+check(not r[1]["result"]["isError"] and [g["workspace"] for g in one["workspaces"]] == ["Projects/Kitchen"]
+      and one["workspaces"][0]["total"] >= 1 and "shown" in one and "total" in one,
+      "one topic workspace returns grouped findings and counts", text(r[1])[:400])
+allr = payload(r[2])
+check(sorted(g["workspace"] for g in allr["workspaces"]) == ["Projects/Kitchen", "Projects/Talks"],
+      "no argument scans every topic workspace", text(r[2])[:400])
+calls = args_log.read_text().splitlines()
+check(any(c.endswith("--workspace Projects/Kitchen") for c in calls) and not any("projects/kitchen" in c for c in calls),
+      "a wrong-case topic name reaches the CLI in its on-disk spelling", str(calls))
+check(not r[3]["result"]["isError"], "and is accepted", text(r[3])[:200])
+check(r[4]["result"]["isError"] and "dev-workbook lint" in text(r[4]) and "coding agent" in text(r[4]),
+      "a repo workspace is refused with a pointer to lint", text(r[4]))
+check(r[5]["result"]["isError"] and r[6]["result"]["isError"], "an unknown workspace and a deeper path are refused",
+      text(r[5]) + text(r[6]))
+check(tree(v) == before, "the scan writes nothing")
+v2, env2 = sync_env("scan-sync")
+(v2 / "Projects" / "WorkspaceIndex.md").write_text(
+    (v2 / "Projects" / "WorkspaceIndex.md").read_text() + "\n## Topic workspaces\n\n| Workspace | About |\n|---|---|\n"
+    "| [[Projects/Alpha/Overview]] | Alpha |\n")
+slog = Path(env2.pop("_log"))
+c = Client(env2)
+res = c.ask(call(1, "scan_workspace"))
+time.sleep(1.5)
+check(not res["result"]["isError"] and ends(slog) == 0, "the call does not set pending sync", text(res)[:300])
+c.close()
+check(ends(slog) == 0, "and quitting runs no end")
+r = session([INIT, call(1, "scan_workspace", workspace="Projects/Kitchen")],
+            env={**vault_env(v), "DEVWB_APP_CLI": str(FAIL_STUB)})
+check(r[1]["result"]["isError"] and "scan exploded" in text(r[1]), "a CLI failure passes through as the tool error", text(r[1]))
+
 section("delete_note")
 
 
