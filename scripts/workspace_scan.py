@@ -212,6 +212,34 @@ def lint_workspace(vault: Path, ws: Path, names: vm.VaultNames, all_ws: list[Pat
     return [finding(*f) for f in found]
 
 
+# --- freshness findings ------------------------------------------------------------------------
+
+INDEX_FILES = ("TopicIndex.md", "TicketsIndex.md", "ThreadsIndex.md", "DecisionsIndex.md")
+
+
+def freshness(vault: Path, ws: Path, names: vm.VaultNames, all_ws: list[Path]) -> list[dict]:
+    """What maintenance would rewrite or refuse in this workspace right now, found by running it dry."""
+    nested = [w for w in all_ws if w != ws and w.is_relative_to(ws)]
+    sink = vm.DryRun()
+    vm.maintain(ws, names, vault, sink)
+    out = []
+    for path, kind, message in sink.events:
+        rel = path.relative_to(vault).as_posix()
+        if path.parent == ws and path.name in INDEX_FILES:
+            if kind == "would-write":
+                out.append(finding(rel, "stale-index", "out of date: regenerated at the next sync or session end"))
+            elif kind in ("refused", "error"):
+                out.append(finding(rel, "index-blocked", message.replace(f"vault-maintain: {ws.name}: ", "", 1)))
+        elif not any(path.is_relative_to(w) for w in nested):
+            if kind == "would-write":
+                out.append(finding(rel, "stale-meta", "derived frontmatter is out of date: rewritten at the next sync "
+                                   "or session end"))
+            elif kind == "skipped":
+                out.append(finding(rel, "unmaintainable-meta", "frontmatter uses YAML maintenance cannot rewrite "
+                                   "safely (nested keys, block scalars or comments), so the note is left unmaintained"))
+    return out
+
+
 # --- the scan ----------------------------------------------------------------------------------
 
 def timer_available() -> bool:
@@ -268,6 +296,11 @@ def scan(vault: Path, workspace: str | None = None) -> dict:
     deadline = time.monotonic() + BUDGET
     groups: list[dict] = []
     names = all_ws = None
+    mine = vm.own_version()
+    newer = vm.newer_recorded(vault, mine)
+    if newer:
+        notes.append(f"The vault records plugin version {newer}, newer than this one ({mine}), so generated "
+                     "indexes and derived frontmatter are not checked: only a newer plugin may rewrite them.")
     for i, ws in enumerate(targets):
         rel = ws.relative_to(vault).as_posix()
         remaining = deadline - time.monotonic()
@@ -280,6 +313,8 @@ def scan(vault: Path, workspace: str | None = None) -> dict:
                 if names is None:
                     names, all_ws = vm.VaultNames.scan(vault), vm.find_workspaces(vault)
                 found = lint_workspace(vault, ws, names, all_ws)
+                if not newer:
+                    found += freshness(vault, ws, names, all_ws)
         except vm.Overrun:
             found = [error(rel, "scan stopped: this workspace ran out of its share of the time budget")]
         except Exception as exc:                       # noqa: BLE001 - one workspace must not hide the rest

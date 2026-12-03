@@ -92,7 +92,12 @@ def make_workspace(vault: Path, name: str, notes: dict[str, str] | None = None) 
     return ws
 
 
-def make_vault(root: Path, index: str = INDEX) -> Path:
+def settle(vault: Path) -> None:
+    """Run maintenance so the vault has no stale indexes or frontmatter."""
+    subprocess.run([PY, CLI, "maintain", "--vault", str(vault)], capture_output=True, check=True)
+
+
+def make_vault(root: Path, index: str = INDEX, settled: bool = True) -> Path:
     v = root / "vault"
     write(v / "Projects" / "WorkspaceIndex.md", index)
     make_workspace(v, "RepoWs")
@@ -101,6 +106,8 @@ def make_vault(root: Path, index: str = INDEX) -> Path:
         "Notes/LinksOut.md": "# Links\n\nSee [[Overview]] and [[ProgressLog]].\n",
     })
     make_workspace(v, "Talks", {"Notes/Fine.md": "# Fine\n\nbody\n"})
+    if settled:
+        settle(v)
     return v
 
 
@@ -138,7 +145,7 @@ try:
     # -----------------------------------------------------------------------------------------
     section("Parity with dev-workbook lint")
     lint_lines = lines_for(v, "Projects/Kitchen/")
-    mine = rendered(kitchen["findings"])
+    mine = rendered([f for f in kitchen["findings"] if f["code"] not in ws_scan.FIRST])
     pointer = " (scripts/qualify_links.py does this)"
     check(mine == [l.replace(pointer, "") for l in lint_lines] and bool(mine),
           "the scan's findings equal lint's lines for the workspace, less the ambiguous-link pointer",
@@ -146,6 +153,7 @@ try:
     check(all(pointer not in l for l in mine), "no finding points at qualify_links.py")
     long_detail = "[[" + "x" * 500 + "]]"
     make_workspace(v, "Talks", {"Notes/Long.md": f"# Long\n\n{long_detail}\n"})
+    settle(v)
     talks = group(scan(v), "Projects/Talks")["findings"]
     expected = [l for l in lines_for(v, "Projects/Talks/")]
     check(rendered(talks) == expected and any(len(l) == 400 for l in expected),
@@ -245,8 +253,9 @@ try:
     for n in range(5):
         make_workspace(v5, f"Ws{n}", {f"Notes/bad_{i}.md": "# B\n\nx\n" for i in range(60)})
         rows += f"| [[Projects/Ws{n}/Overview]] | About {n} |\n"
-    write(v5 / "Projects" / "Ws4" / ".vault-config.json", "{broken")
     write(v5 / "Projects" / "WorkspaceIndex.md", "# I\n\n## Topic workspaces\n\n| W | A |\n|---|---|\n" + rows)
+    settle(v5)
+    write(v5 / "Projects" / "Ws4" / ".vault-config.json", "{broken")
     res = scan(v5)
     shown = [g["shown"] for g in res["workspaces"]]
     check(res["workspaces"][0]["workspace"] == "Projects/Ws4" and res["workspaces"][0]["findings"][0]["code"] == "error",
@@ -261,6 +270,7 @@ try:
         make_workspace(big, f"Ws{n}", {f"Notes/bad_{i}.md": "# B\n\nx\n" for i in range(60)})
         rows += f"| [[Projects/Ws{n}/Overview]] | About {n} |\n"
     write(big / "Projects" / "WorkspaceIndex.md", "# I\n\n## Topic workspaces\n\n| W | A |\n|---|---|\n" + rows)
+    settle(big)
     res = scan(big)
     check(res["shown"] == 200 and res["total"] == 300 and [g["shown"] for g in res["workspaces"]] == [50, 50, 50, 50, 0],
           "the whole result shows at most 200", str((res["shown"], res["total"], [g["shown"] for g in res["workspaces"]])))
@@ -303,9 +313,11 @@ try:
     # -----------------------------------------------------------------------------------------
     section("Index checks")
 
+    INDEX_CODES = {"topic-row-missing-folder", "no-index-row", "topic-row-no-about", "unreadable-row", "no-index"}
+
     def index_codes(res: dict) -> list[tuple[str, str]]:
         return sorted((g["workspace"], f["code"]) for g in res["workspaces"] for f in g["findings"]
-                      if f["code"] in ws_scan.FIRST)
+                      if f["code"] in INDEX_CODES)
 
     v9 = make_vault(tmp / "j")
     check(index_codes(scan(v9)) == [], "a consistent index has no index findings", str(index_codes(scan(v9))))
@@ -318,7 +330,7 @@ try:
     make_workspace(v9, "NoOverview")
     (v9 / "Projects" / "NoOverview" / "Overview.md").unlink()
     res = scan(v9)
-    missing = {g["workspace"]: g["findings"][0]["detail"] for g in res["workspaces"]
+    missing = {g["workspace"]: f["detail"] for g in res["workspaces"]
                for f in g["findings"] if f["code"] == "topic-row-missing-folder"}
     check(set(missing) == {"Projects/Gone", "Projects/Linked", "Projects/NoConf", "Projects/NoOverview"},
           "topic-row-missing-folder: no folder, a symlinked folder, no config, no Overview", str(missing))
@@ -365,6 +377,50 @@ try:
           str(index_codes(one)))
     allres = scan(v14)
     check(len(index_codes(allres)) > 2, "while the full scan reports the others", str(index_codes(allres)))
+
+    # -----------------------------------------------------------------------------------------
+    section("Freshness")
+
+    def fresh_codes(res: dict, ws: str) -> list[tuple[str, str]]:
+        return sorted((f["path"], f["code"]) for g in res["workspaces"] if g["workspace"] == ws
+                      for f in g["findings"] if f["code"].startswith(("stale-", "index-", "unmaintainable")))
+
+    v15 = make_vault(tmp / "p", settled=False)
+    write(v15 / "Projects" / "Talks" / "Notes" / "Odd.md", "---\ntype: note\nnested:\n  a: 1\n---\n\n# Odd\n")
+    write(v15 / "Projects" / "Talks" / "ThreadsIndex.md", "mine\n")
+    (v15 / "Projects" / "Talks" / "TicketsIndex.md").symlink_to(tmp / "p" / "nowhere")
+    snap = {p: p.read_bytes() for p in v15.rglob("*") if p.is_file()}
+    res = scan(v15)
+    talks = fresh_codes(res, "Projects/Talks")
+    check(("Projects/Talks/Notes/Fine.md", "stale-meta") in talks and ("Projects/Talks/TopicIndex.md", "stale-index") in talks,
+          "stale-meta and stale-index", str(talks))
+    check(("Projects/Talks/ThreadsIndex.md", "index-blocked") in talks
+          and ("Projects/Talks/TicketsIndex.md", "index-blocked") in talks,
+          "index-blocked for a hand-written index and a symlinked one", str(talks))
+    check(("Projects/Talks/Notes/Odd.md", "unmaintainable-meta") in talks, "unmaintainable-meta", str(talks))
+    check({p: p.read_bytes() for p in v15.rglob("*") if p.is_file()} == snap, "files are unchanged after the scan")
+    if hasattr(os, "geteuid") and os.geteuid() != 0:
+        v16 = make_vault(tmp / "q", settled=False)
+        os.chmod(v16 / "Projects" / "Talks", 0o555)
+        try:
+            blocked = fresh_codes(scan(v16), "Projects/Talks")
+        finally:
+            os.chmod(v16 / "Projects" / "Talks", 0o755)
+        check(("Projects/Talks/TopicIndex.md", "index-blocked") in blocked, "index-blocked for an index it cannot write",
+              str(blocked))
+
+    v17 = make_vault(tmp / "r")
+    subprocess.run([PY, CLI, "maintain", "--vault", str(v17)], capture_output=True, check=True)
+    res = scan(v17)
+    check(all(not fresh_codes(res, g["workspace"]) for g in res["workspaces"]) and "note" not in res,
+          "a workspace maintenance has just refreshed reports no freshness findings",
+          str([fresh_codes(res, g["workspace"]) for g in res["workspaces"]]))
+
+    v18 = make_vault(tmp / "s")
+    write(v18 / "Projects" / ".dev-workbook-version", "99.0.0\n")
+    res = scan(v18)
+    check(all(not fresh_codes(res, g["workspace"]) for g in res["workspaces"]) and "99.0.0" in res.get("note", ""),
+          "a vault recording a newer plugin version has no freshness findings and says why", str(res.get("note")))
 finally:
     shutil.rmtree(tmp, ignore_errors=True)
 
