@@ -1147,6 +1147,16 @@ finally:
     shutil.rmtree(tmp14, ignore_errors=True)
 
 # ---------------------------------------------------------------------------
+# A non-UTF-8 version record is ignored, not a crash.
+tmp15 = Path(tempfile.mkdtemp())
+try:
+    (tmp15 / "Projects").mkdir()
+    (tmp15 / "Projects" / ".dev-workbook-version").write_bytes(b"\xff\xfe3.0.0")
+    check(vm.recorded_version(tmp15) is None, "a non-UTF-8 version record is ignored")
+finally:
+    shutil.rmtree(tmp15, ignore_errors=True)
+
+# ---------------------------------------------------------------------------
 print()
 if not FAIL:
     print(f"\033[32m{PASS} passed\033[0m")
