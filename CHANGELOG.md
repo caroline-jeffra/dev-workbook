@@ -14,6 +14,15 @@ are minor.
 
 ## [Unreleased]
 
+### Added
+
+- **`dev-workbook scan [--vault P] [--workspace Projects/<Name>]`** checks topic workspaces and prints one JSON object, writing nothing. For each workspace it reports the lint findings for the workspace's own notes (a nested workspace's notes belong to the nested one), `WorkspaceIndex.md` rows that don't match the folders (`topic-row-missing-folder`, `no-index-row`, `topic-row-no-about`, `unreadable-row`, `no-index`), and generated indexes or derived frontmatter that a maintain run would rewrite now (`stale-index`, `stale-meta`, `index-blocked`, `unmaintainable-meta`). It has a 90-second budget, gives a workspace that fails or runs out of time an `error` finding while the others still report, shows at most 50 findings per workspace and 200 in all with `total` and `shown` counts, and strips control characters from every string. It refuses a `--workspace` outside `Projects/`, one that is missing, not a workspace or a symlink, and a vault whose `Projects/` is a symlink.
+- **App tool `scan_workspace`.** The Claude desktop app can check a topic workspace, or all of them, read-only. Each finding carries a `fix` worked out from the app's own refusal checks: `write_note` or `rename_note` where that tool would accept the note, "regenerated when the vault next syncs" for stale generated files, or "only a coding agent can fix this" with the reason. The model shows the counts, then the findings, and fixes one note at a time only with the user's go-ahead.
+
+### Changed
+
+- Internal: `lint` has a structured form that `dev-workbook lint` prints from, the maintainer's metadata and index writes go through one seam that can run dry, and `workspace_context` has a shared index-row parser that the topic-row parser is built on. The output of `lint`, `maintain` and `list_workspaces` is unchanged.
+
 ## [3.18.0] — 2026-12-03
 
 ### Added
