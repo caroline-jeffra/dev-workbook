@@ -86,9 +86,7 @@ done
 mkdir -p ~/.local/bin && ln -s ~/code/dev-workbook/bin/dev-workbook ~/code/dev-workbook/bin/devwb ~/.local/bin/
 ```
 
-The last line puts the `dev-workbook` command, and its short alias `devwb`, on your PATH. Skills run the plugin's tools (lint,
-rename, delete, maintain, hours) through it, and a skill installed outside the plugin has no other way to
-find them. `dev-workbook --help` lists its commands.
+The last line puts the `dev-workbook` command, and its short alias `devwb`, on your PATH. Skills run the plugin's tools (lint, rename, delete, maintain, hours) through it, and a skill installed outside the plugin has no other way to find them. `dev-workbook --help` lists its commands.
 
 > [!warning]
 > **The symlink path installs no hooks.** You get the skills, but not the vault git sync, the

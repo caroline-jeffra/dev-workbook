@@ -540,7 +540,9 @@ r = session([INIT,
              call(17, "rename_note", path="Contributions/C.md", new_path="Resources/C.md"),
              call(18, "rename_note", path="Home.md", new_path="Resources/H.md"),
              call(19, "rename_note", path="Resources/Note.md", new_path="Home.md"),
-             call(20, "rename_note", path="Resources/Note.md", new_path="projects/Nowhere/Note.md")], env=vault_env(v))
+             call(20, "rename_note", path="Resources/Note.md", new_path="projects/Nowhere/Note.md"),
+             call(21, "rename_note", path="Projects/Alpha/Notes/Tile.md", new_path="Projects/Tile.md"),
+             call(22, "rename_note", path="Resources/Note.md", new_path="Projects/Alpha/notes/Note.md")], env=vault_env(v))
 dry = payload(r[1])
 check("sync" not in dry and dry["from"] == "Resources/Note.md" and dry["to"] == "Resources/Renamed.md"
       and "would rewrite 2 link(s)" in dry["said"], "a dry run reports what it would rewrite, with no sync", str(dry))
@@ -563,7 +565,9 @@ for i, what, says in ((10, "a move out of Projects/", "top-level folder"),
                       (17, "a contribution moved to Resources/", "top-level folder"),
                       (18, "a root file as the source", "root file"),
                       (19, "a root file as the destination", "root file"),
-                      (20, "a lower-case projects/ destination", "outside the folders")):
+                      (20, "a lower-case projects/ destination", "outside the folders"),
+                      (21, "a destination at the top of Projects/, in no workspace", "not inside a workspace"),
+                      (22, "a folder spelled in another letter case than on disk", "spells an existing folder")):
     check(r[i]["result"]["isError"] and says in text(r[i]), f"rename_note refuses {what}, saying why", text(r[i]))
 check(before == tree(v), "no refusal changed a file")
 

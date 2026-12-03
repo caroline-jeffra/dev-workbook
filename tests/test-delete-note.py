@@ -219,7 +219,7 @@ try:
     git(v, "add", "-A")
     git(v, "commit", "-qm", "self")
     r = cli(v, "--dry-run", "Resources/Self.md")
-    check(r.returncode == 0 and "history note" not in r.stdout and "Self.md`" not in r.stdout.replace("would delete", ""),
+    check(r.returncode == 0 and "history note" not in r.stdout and r.stdout.count("Self.md`") == 1,
           "a link to itself does not block, and the note is not listed as its own referrer", r.stdout + r.stderr)
     check(dn.referrers(v, "Resources/Self.md") == ([], []), "referrers() leaves the note itself out")
     title, history = dn.delete(v, "Resources/Self.md")
