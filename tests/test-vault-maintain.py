@@ -656,6 +656,26 @@ try:
           "--lint --count prints the number of findings", repr(buf.getvalue()))
     after = {p: p.read_bytes() for p in tmp6.rglob("*.md")}
     check(before == after, "--lint writes nothing")
+
+    # The structured findings, rendered through the printer, are the printed lint byte for byte.
+    structured: list[tuple[str, str, str]] = []
+    names6 = vm.VaultNames.scan(tmp6)
+    wss6 = vm.find_workspaces(tmp6)
+    for w in wss6:
+        c = vm.Config.load(w / ".vault-config.json")
+        structured += vm.lint_findings(w, c, vm.collect(w, c), names6, tmp6)
+    structured += vm.lint_vault_level_findings(tmp6, wss6)
+    buf = io.StringIO()
+    sys.argv = ["vault_maintain.py", "--lint", str(tmp6)]
+    try:
+        with contextlib.redirect_stdout(buf):
+            vm.main()
+    finally:
+        sys.argv = argv
+    rendered = "".join(vm.one_line(vm.render_finding(*f), 400) + "\n" for f in structured)
+    rendered += f"vault-lint: {len(structured)} finding(s)\n"
+    check(bool(structured) and buf.getvalue() == rendered,
+          "structured lint findings render to the printed lint byte for byte", buf.getvalue()[:300])
 finally:
     shutil.rmtree(tmp6, ignore_errors=True)
 
