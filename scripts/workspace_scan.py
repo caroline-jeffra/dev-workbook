@@ -139,6 +139,66 @@ def check_workspace(vault: Path, arg: str) -> Path:
     return cur
 
 
+# --- index findings ----------------------------------------------------------------------------
+
+INDEX_GROUP = "(index)"   # findings about the index as a whole, not about one workspace
+
+
+def folder_problem(projects: Path, name: str) -> str | None:
+    """Why a topic row's folder cannot be a workspace, or None when it can."""
+    entry = None
+    try:
+        entry = next((c for c in sorted(projects.iterdir()) if folded(c.name) == folded(name)), None)
+    except OSError:
+        pass
+    if entry is None or (not entry.is_symlink() and not entry.is_dir()):
+        return "its folder does not exist"
+    if entry.is_symlink():
+        return "its folder is a symlink"
+    if not (entry / ".vault-config.json").is_file():
+        return "its folder has no .vault-config.json"
+    overview = entry / "Overview.md"
+    if overview.is_symlink() or not overview.is_file():
+        return "its folder has no Overview.md"
+    return None
+
+
+def index_findings(vault: Path, projects: Path) -> list[tuple[str, dict]]:
+    """(workspace the finding is about, finding) for the WorkspaceIndex.md checks: each topic row
+    against its folder, each workspace folder against the rows. The workspace is `(index)` for a
+    finding about the index as a whole."""
+    rel, text = wc.read_index(vault)
+    if rel is None:
+        return [(INDEX_GROUP, finding("Projects/", "no-index", "there is no Projects/WorkspaceIndex.md"))]
+    rows = wc.index_rows(text)
+    out: list[tuple[str, dict]] = []
+    folders = workspace_folders(projects)
+    named = {folded(r.workspace.split("/", 1)[1]) for r in rows if r.workspace}
+
+    def about(name: str) -> str:
+        return "Projects/" + folders.get(folded(name), name)
+
+    for r in rows:
+        if r.unreadable:
+            out.append((INDEX_GROUP, finding(rel, "unreadable-row", f"line {r.line}: the row names no workspace "
+                                             "(it needs a [[Projects/<Name>/Overview]] link)")))
+        if r.section != "topic" or not r.workspace:
+            continue
+        name = r.workspace.split("/", 1)[1]
+        problem = folder_problem(projects, name)
+        if problem:
+            out.append((about(name), finding(rel, "topic-row-missing-folder",
+                                             f"line {r.line}: the row for Projects/{name} cannot be used: {problem}")))
+        if len(r.cells) < 2 or not r.cells[1]:
+            out.append((about(name), finding(rel, "topic-row-no-about",
+                                             f"line {r.line}: the row for Projects/{name} has no About text")))
+    for key, name in folders.items():
+        if key not in named:
+            out.append((about(name), finding(rel, "no-index-row",
+                                             f"Projects/{name} is a workspace folder with no row in {rel}")))
+    return out
+
+
 # --- lint findings -----------------------------------------------------------------------------
 
 def lint_workspace(vault: Path, ws: Path, names: vm.VaultNames, all_ws: list[Path]) -> list[dict]:
@@ -225,8 +285,18 @@ def scan(vault: Path, workspace: str | None = None) -> dict:
         except Exception as exc:                       # noqa: BLE001 - one workspace must not hide the rest
             found = [error(rel, f"{type(exc).__name__}: {exc}")]
         groups.append({"workspace": rel, "findings": found})
+    index = index_findings(vault, projects)
+    if workspace is not None:
+        mine = folded(targets[0].name) if targets[0].parent == projects else None
+        index = [(w, f) for w, f in index if mine and folded(w.split("/", 1)[-1]) == mine]
+    by_name = {g["workspace"]: g for g in groups}
+    for w, f in index:
+        if w not in by_name:
+            by_name[w] = {"workspace": w, "findings": []}
+            groups.append(by_name[w])
+        by_name[w]["findings"].append(f)
     groups, total, shown = limit(groups)
-    out = {"vault": str(vault), "scope": "all" if workspace is None else groups[0]["workspace"],
+    out = {"vault": str(vault), "scope": "all" if workspace is None else targets[0].relative_to(vault).as_posix(),
            "total": total, "shown": shown, "workspaces": groups}
     if notes:
         out["note"] = " ".join(notes)
