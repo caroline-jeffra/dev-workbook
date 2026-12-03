@@ -1627,12 +1627,8 @@ def lint_vault_level(vault: Path, workspaces: list[Path]) -> list[str]:
     return [render_finding(*f) for f in lint_vault_level_findings(vault, workspaces)]
 
 
-def lint_vault_level_findings(vault: Path, workspaces: list[Path]) -> list[tuple[str, str, str]]:
-    """lint_vault_level(), structured. Naming outside the workspaces: every note in the vault is PascalCase, and so are the
-    workspace folders. `Archived/` is expendable by design and is not checked, and neither are the
-    folders .dev-workbook.json lists as unmanaged: they belong to someone else (a profile that names
-    its templates by file breaks when one is renamed)."""
-    unmanaged = vault_settings.unmanaged(vault)
+def workspace_folder_findings(vault: Path, workspaces: list[Path]) -> list[tuple[str, str, str]]:
+    """The workspace folders whose own names break the PascalCase rule."""
     out: list[tuple[str, str, str]] = []
     for ws in workspaces:
         if ws != vault:
@@ -1641,6 +1637,16 @@ def lint_vault_level_findings(vault: Path, workspaces: list[Path]) -> list[tuple
                 out.append((f"{ws.relative_to(vault).as_posix()}/", "bad-name",
                             f"workspace folder: {problem}"
                             " (rename it, its WorkspaceIndex row, its Contributions note and links)"))
+    return out
+
+
+def lint_vault_level_findings(vault: Path, workspaces: list[Path]) -> list[tuple[str, str, str]]:
+    """lint_vault_level(), structured. Naming outside the workspaces: every note in the vault is
+    PascalCase, and so are the workspace folders. `Archived/` is expendable by design and is not checked, and neither are the
+    folders .dev-workbook.json lists as unmanaged: they belong to someone else (a profile that names
+    its templates by file breaks when one is renamed)."""
+    unmanaged = vault_settings.unmanaged(vault)
+    out = workspace_folder_findings(vault, workspaces)
     for p in sorted(vault.rglob("*.md")):
         rel = p.relative_to(vault)
         if any(part.startswith(".") for part in rel.parts) or rel.parts[0] in ("Archived", *unmanaged):

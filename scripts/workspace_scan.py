@@ -1,0 +1,189 @@
+#!/usr/bin/env python3
+"""Check topic workspaces' health and print one JSON object; writes nothing to the vault.
+
+    workspace_scan.py [--vault PATH] [--workspace Projects/<Name>]
+
+With no --workspace it scans every workspace in WorkspaceIndex.md's `## Topic workspaces` table;
+with one it scans that workspace. For each scanned workspace it reports the lint findings for the
+workspace's own notes (the same codes and details `dev-workbook lint` prints, as `path`, `code` and
+`detail`), and the index findings about it.
+
+It refuses, with a one-line reason on stderr and exit 1, a --workspace outside Projects/, one that
+is missing or not a workspace, a symlink, under an unmanaged folder or outside the vault, and a
+vault whose Projects/ folder is a symlink.
+
+Everything in the result comes from synced notes, so every string is cut to one line with control
+characters removed.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+import unicodedata
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "hooks"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import vault_maintain as vm  # noqa: E402
+import vault_settings  # noqa: E402
+import workspace_context as wc  # noqa: E402
+from dev_workbook_paths import resolve_vault  # noqa: E402
+
+LINE_CAP = 400            # `dev-workbook lint` cuts each printed line to this many characters
+POINTER = " (scripts/qualify_links.py does this)"
+
+
+class Refusal(Exception):
+    """The scan will not run, and says why in one line."""
+
+
+def nfc(s: str) -> str:
+    return unicodedata.normalize("NFC", s)
+
+
+def folded(s: str) -> str:
+    return nfc(s).casefold()
+
+
+def finding(path: str, code: str, detail: str) -> dict:
+    """One finding, every string on one line. The rendered `path: code — detail` line is cut as
+    lint cuts it, so a long detail is shortened, never the path or code."""
+    if code == "ambiguous-link":
+        detail = detail.replace(POINTER, "")
+    line = vm.one_line(vm.render_finding(path, code, detail), LINE_CAP)
+    prefix = len(path) + len(code) + len(": ") + len(" — ")
+    out = {"path": vm.one_line(path), "code": vm.one_line(code), "detail": line[prefix:]}
+    if out["path"] != path:
+        out["path_changed"] = True
+    return out
+
+
+# --- which workspaces --------------------------------------------------------------------------
+
+def projects_dir(vault: Path) -> Path:
+    projects = vault / "Projects"
+    if projects.is_symlink():
+        raise Refusal("the vault's Projects/ folder is a symlink")
+    return projects
+
+
+def workspace_folders(projects: Path) -> dict[str, str]:
+    """Direct children of Projects/ that hold .vault-config.json, by NFC-casefolded name, as they
+    are spelled on disk. A symlinked folder is not one."""
+    found: dict[str, str] = {}
+    try:
+        entries = sorted(projects.iterdir())
+    except OSError:
+        return found
+    for p in entries:
+        if p.name.startswith(".") or p.is_symlink() or not p.is_dir():
+            continue
+        if (p / ".vault-config.json").is_file():
+            found.setdefault(folded(p.name), p.name)
+    return found
+
+
+def topic_rows(vault: Path) -> list[wc.IndexRow]:
+    rel, text = wc.read_index(vault)
+    if rel is None:
+        return []
+    return [r for r in wc.index_rows(text) if r.section == "topic" and r.workspace]
+
+
+def check_workspace(vault: Path, arg: str) -> Path:
+    """The workspace folder `arg` names, or a Refusal."""
+    p = Path(arg)
+    if not arg or p.is_absolute() or any(part in ("", ".", "..") or part.startswith(".") for part in p.parts):
+        raise Refusal(f"not a path inside the vault: {arg!r}")
+    if len(p.parts) < 2 or nfc(p.parts[0]) != "Projects":
+        raise Refusal(f"{arg!r} is outside Projects/: only a workspace under Projects/ can be scanned")
+    projects = projects_dir(vault)
+    cur = vault
+    for part in p.parts:
+        cur = cur / part
+        if cur.is_symlink():
+            raise Refusal(f"{arg!r} goes through a symlink")
+    if any(folded(u) == folded(p.parts[0]) for u in vault_settings.unmanaged(vault)):
+        raise Refusal(f"{arg!r} is under an unmanaged folder, which dev-workbook never changes")
+    # The on-disk spelling, part by part: a name that differs only in letter case or Unicode form
+    # is not this folder.
+    cur = projects
+    for part in p.parts[1:]:
+        try:
+            names = {nfc(c.name) for c in cur.iterdir()}
+        except OSError:
+            names = set()
+        if nfc(part) not in names:
+            raise Refusal(f"no such workspace: {arg!r}")
+        cur = cur / next(c.name for c in cur.iterdir() if nfc(c.name) == nfc(part))
+    try:
+        if not cur.resolve().is_relative_to(vault.resolve()):
+            raise Refusal(f"{arg!r} is outside the vault")
+    except OSError:
+        raise Refusal(f"no such workspace: {arg!r}")
+    if not cur.is_dir() or not (cur / ".vault-config.json").is_file():
+        raise Refusal(f"{arg!r} is not a workspace: it has no .vault-config.json")
+    return cur
+
+
+# --- lint findings -----------------------------------------------------------------------------
+
+def lint_workspace(vault: Path, ws: Path, names: vm.VaultNames, all_ws: list[Path]) -> list[dict]:
+    """The lint findings for the workspace's own notes, then those about its folder. A note inside
+    a workspace nested in this one belongs to the nested workspace."""
+    cfg = vm.Config.load(ws / ".vault-config.json")
+    nested = [w for w in all_ws if w != ws and w.is_relative_to(ws)]
+    notes = [n for n in vm.collect(ws, cfg) if not any(n.path.is_relative_to(w) for w in nested)]
+    found = vm.lint_findings(ws, cfg, notes, names, vault)
+    found += vm.workspace_folder_findings(vault, [ws])
+    return [finding(*f) for f in found]
+
+
+# --- the scan ----------------------------------------------------------------------------------
+
+def scan(vault: Path, workspace: str | None = None) -> dict:
+    projects = projects_dir(vault)
+    if workspace is not None:
+        targets = [check_workspace(vault, workspace)]
+    else:
+        folders = workspace_folders(projects)
+        targets, seen = [], set()
+        for row in topic_rows(vault):
+            key = folded(row.workspace.split("/", 1)[1])
+            if key in folders and key not in seen:
+                seen.add(key)
+                targets.append(projects / folders[key])
+    names = vm.VaultNames.scan(vault)
+    all_ws = vm.find_workspaces(vault)
+    groups = []
+    for ws in targets:
+        groups.append({"workspace": ws.relative_to(vault).as_posix(),
+                       "findings": lint_workspace(vault, ws, names, all_ws)})
+    return {"vault": str(vault), "scope": "all" if workspace is None else groups[0]["workspace"],
+            "workspaces": groups}
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    ap.add_argument("--vault")
+    ap.add_argument("--workspace")
+    a = ap.parse_args(argv)
+    vault = resolve_vault(a.vault)
+    if vault is None or not vault.is_dir():
+        print(f"workspace_scan: vault not found: {vault}", file=sys.stderr)
+        return 2
+    vault = Path(vault).resolve()
+    try:
+        result = scan(vault, a.workspace)
+    except Refusal as exc:
+        print(f"dev-workbook scan: {vm.one_line(exc, 300)}", file=sys.stderr)
+        return 1
+    print(json.dumps(result))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

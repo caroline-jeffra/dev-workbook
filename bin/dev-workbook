@@ -18,6 +18,10 @@
                                                  that current-state notes still link to, never one
                                                  with uncommitted changes (links from unmanaged
                                                  folders are not checked; history notes don't block)
+    dev-workbook scan [--vault P] [--workspace Projects/<Name>]
+                                                 check topic workspaces' health and print one JSON
+                                                 object: lint findings, WorkspaceIndex rows against
+                                                 folders, stale generated indexes (read-only)
     dev-workbook qualify [--vault P] [--dry-run] qualify ambiguous wikilinks
     dev-workbook context [--vault P] [--repo PATH]
                                                  print one key=value line: vault, code root, which
@@ -238,6 +242,9 @@ def main(argv: list[str]) -> int:
     if cmd == "delete":
         import delete_note
         return delete_note.main(args)
+    if cmd == "scan":
+        import workspace_scan
+        return workspace_scan.main(args)
     if cmd == "qualify":
         import qualify_links
         return qualify_links.main(args)
