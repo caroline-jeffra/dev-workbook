@@ -377,19 +377,24 @@ def scan(vault: Path, workspace: str | None = None) -> dict:
             groups.append({"workspace": rel, "findings": [error(
                 rel, f"not scanned: the scan's {BUDGET:g} s time budget ran out before it reached this workspace")]})
             continue
+        found = []                                     # what was found before a stop is kept
         try:
             with within(slice_for(remaining, len(targets) - i)):
-                found = lint_workspace(vault, ws, names, all_ws)
+                found += lint_workspace(vault, ws, names, all_ws)
                 if not newer:
                     found += freshness(vault, ws, names, all_ws)
         except vm.Overrun:
-            found = [error(rel, "scan stopped: this workspace ran out of its share of the time budget")]
+            found.append(error(rel, "scan stopped: this workspace ran out of its share of the time budget"))
         except Exception as exc:                       # noqa: BLE001 - one workspace must not hide the rest
-            found = [error(rel, failure(exc))]
+            found.append(error(rel, failure(exc)))
         groups.append({"workspace": rel, "findings": found})
     if workspace is not None:
         mine = folded(targets[0].name) if targets[0].parent == projects else None
-        index = [(w, f) for w, f in index if mine and folded(w.split("/", 1)[-1]) == mine]
+        # The index findings about this workspace, plus those that say the index checks could not
+        # run at all (no index, or the checks failed): without them a one-workspace scan looks clean.
+        index = [(w, f) for w, f in index
+                 if (mine and folded(w.split("/", 1)[-1]) == mine)
+                 or (w == INDEX_GROUP and f["code"] in ("no-index", "error"))]
     by_name = {g["workspace"]: g for g in groups}
     for w, f in index:
         if w not in by_name:
@@ -397,7 +402,10 @@ def scan(vault: Path, workspace: str | None = None) -> dict:
             groups.append(by_name[w])
         by_name[w]["findings"].append(f)
     groups, total, shown = limit(groups)
-    out = {"vault": str(vault), "scope": "all" if workspace is None else targets[0].relative_to(vault).as_posix(),
+    for g in groups:                                   # folder names come from synced notes too
+        g["workspace"] = vm.one_line(g["workspace"])
+    scope = "all" if workspace is None else vm.one_line(targets[0].relative_to(vault).as_posix())
+    out = {"vault": str(vault), "scope": scope,
            "total": total, "shown": shown, "workspaces": groups}
     if notes:
         out["note"] = " ".join(notes)
@@ -420,7 +428,8 @@ def main(argv: list[str] | None = None) -> int:
         print(f"dev-workbook scan: {vm.one_line(exc, 300)}", file=sys.stderr)
         return 1
     except Exception as exc:                           # noqa: BLE001 - one line, never a traceback
-        print(f"dev-workbook scan: failed: {vm.one_line(f'{type(exc).__name__}: {exc}', 300)}", file=sys.stderr)
+        text = f"{type(exc).__name__}: {exc}".replace(str(vault) + "/", "").replace(str(vault), "<vault>")
+        print(f"dev-workbook scan: failed: {vm.one_line(text, 300)}", file=sys.stderr)
         return 1
     print(json.dumps(result))
     return 0
