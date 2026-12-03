@@ -23,6 +23,10 @@ are minor.
 
 - Internal: `lint` has a structured form that `dev-workbook lint` prints from, the maintainer's metadata and index writes go through one seam that can run dry, and `workspace_context` has a shared index-row parser that the topic-row parser is built on. The output of `lint`, `maintain` and `list_workspaces` is unchanged.
 
+### Fixed
+
+- **Maintenance skips a `.md` file that isn't UTF-8 text** instead of stopping that workspace's pass with an error, and **refuses to overwrite a generated-index path holding one**, as it does a hand-written index.
+
 ## [3.18.0] — 2026-12-03
 
 ### Added
