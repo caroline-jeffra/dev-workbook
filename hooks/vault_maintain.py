@@ -1518,7 +1518,7 @@ def recorded_version(vault: Path) -> str | None:
             continue
         try:
             text = path.read_text(encoding="utf-8").strip()
-        except OSError:
+        except (OSError, UnicodeDecodeError):
             continue
         if parse_version(text):
             found.append(text)
