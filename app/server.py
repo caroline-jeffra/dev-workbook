@@ -479,7 +479,8 @@ def rename_note(args: dict) -> dict:
 
 def fold(name: str) -> str:
     import unicodedata
-    return unicodedata.normalize("NFC", name).casefold()
+    # casefold can undo NFC (it expands some characters), so normalise again after it.
+    return unicodedata.normalize("NFC", unicodedata.normalize("NFC", name).casefold())
 
 
 def scan_target(v: Path, arg: object) -> str:
@@ -540,9 +541,10 @@ def fix_hint(v: Path, f: dict, vault_problem: str | None = None) -> str:
     if code in RENAMES:
         if "delete it" in str(f.get("detail", "")):
             parts = PurePosixPath(path).parts
-            if parts[0] != "Resources":
+            if len(parts) < 2 or parts[0] != "Resources":         # delete_note's own test
                 return (f"{ONLY_AGENT}: {quote(path)} is not under Resources/, so the app cannot delete it")
-            return f"delete_note: delete {path} (dry_run first), if the user agrees"
+            return (f"delete_note: delete {path} (dry_run first), if the user agrees; delete_note refuses a "
+                    "note with uncommitted changes or one other notes still link to, and says why")
         no = refusal(lambda: rename_source_check(path))
         return f"{ONLY_AGENT}: {no}" if no else f"rename_note: rename {path} (dry_run first), if the user agrees"
     if code in ("topic-row-missing-folder", "no-index-row", "topic-row-no-about", "unreadable-row"):
@@ -561,10 +563,11 @@ def with_fixes(v: Path, result: dict) -> dict:
 def scan_workspace(args: dict) -> dict:
     v = vault()
     flags = ["--workspace", scan_target(v, args["workspace"])] if args.get("workspace") not in (None, "") else []
-    # Read-only: it takes the vault lock so the app's own sync cannot run mid-scan, and it never
-    # marks the vault as written.
-    with VaultLock(v):
-        r = cli("scan", "--vault", str(v), *flags)
+    # Read-only, and it never marks the vault as written. It runs under this server's `busy` (the
+    # caller), so this server's own sync cannot run mid-scan, but not under the cross-process
+    # VaultLock: a scan can take 90 s, and another server's write waits only LOCK_WAIT for that
+    # lock. A write or sync elsewhere mid-scan at worst shows a passing stale-index or stale-meta.
+    r = cli("scan", "--vault", str(v), *flags)
     if r.returncode != 0:
         raise ToolError((r.stderr or r.stdout).strip() or f"scan failed (exit {r.returncode})")
     try:
