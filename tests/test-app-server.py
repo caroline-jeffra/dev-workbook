@@ -685,6 +685,7 @@ def hint(vault: Path, path: str, code: str, detail: str = "x", **extra: object) 
 
 
 import re  # noqa: E402
+import unicodedata  # noqa: E402
 src = (ROOT / "hooks" / "vault_maintain.py").read_text()
 lint_src = src[src.index("def lint_findings"):src.index("def parse_version")]
 lint_codes = set(re.findall(r'report\(n, "([a-z-]+)"', lint_src)) | {"bad-name", "legacy-name"}
@@ -699,6 +700,31 @@ check(hint(hv, "Projects/Kitchen/Tickets Index.md", "legacy-name", "pre-2.0 name
       .startswith("rename_note:"), "a legacy-named note in a workspace root gets rename_note")
 check(hint(hv, "Projects/Kitchen/Tickets Index.md", "legacy-name", "pre-2.0 generated index — delete it; it is regenerated")
       .startswith(srv.ONLY_AGENT), "a legacy generated index to delete is for a coding agent: the app deletes only Resources/")
+h = hint(hv, "Resources/Old Copy.md", "dup-name", "a second copy — delete it")
+check(h.startswith("delete_note:") and "uncommitted" in h and "link" in h,
+      "a Resources/ note to delete gets delete_note, with the refusals it can still meet", h)
+check(srv.fold("\u01f0") == unicodedata.normalize("NFC", srv.fold("\u01f0")), "the app's fold is NFC after casefold")
+
+
+class NoLock:
+    def __init__(self, _v):
+        raise AssertionError("scan_workspace took the cross-process VaultLock")
+
+
+real_lock, real_vault, real_cli = srv.VaultLock, srv.vault, srv.cli
+ran = []
+srv.VaultLock, srv.vault = NoLock, (lambda: v)
+srv.cli = lambda *a, **k: ran.append(a) or subprocess.CompletedProcess(a, 0, '{"workspaces": []}', "")
+try:
+    out = srv.scan_workspace({})
+    lock_free = ran and out == {"workspaces": []}
+except AssertionError as e:
+    lock_free = False
+    out = str(e)
+finally:
+    srv.VaultLock, srv.vault, srv.cli = real_lock, real_vault, real_cli
+check(bool(lock_free), "a scan does not take the cross-process vault lock, so it never holds up another server's writes",
+      str(out))
 for what, path, code in (("a vault-root file", "Home.md", "bad-name"),
                          ("an Overview", "Projects/Kitchen/Overview.md", "dup-name"),
                          ("a generated index", "Projects/Kitchen/TopicIndex.md", "index-blocked"),
