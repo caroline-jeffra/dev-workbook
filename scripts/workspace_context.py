@@ -148,24 +148,49 @@ def topic_span(lines: list[str]) -> tuple[int, int] | None:
     return at, end
 
 
-def parse_topics(text: str) -> list[tuple[str, str]]:
-    """(workspace, about) for each row of the `## Topic workspaces` table: workspaces with no code
-    repo. They are listed for choosing by name and never take part in repo matching."""
+class IndexRow(NamedTuple):
+    section: str            # "topic", "trial", or the text of the nearest `## ` heading ("" before one)
+    line: int               # 1-based line in the index text
+    cells: list[str]        # stripped cells
+    workspace: str | None   # Projects/<Name>, from the first cell in the topic section, else the rest
+    header: bool            # first row of its table
+    unreadable: bool        # no usable workspace link, and not a placeholder or a header
+
+
+def index_rows(text: str) -> list[IndexRow]:
+    """Every table row of every section of the index, separator rows aside. A row that names no
+    workspace is marked unreadable, unless it is a header or a placeholder row."""
     lines = text.splitlines()
     span = topic_span(lines)
-    if span is None:
-        return []
-    out = []
-    for line in lines[span[0] + 1:span[1]]:
+    out: list[IndexRow] = []
+    section, prev_table = "", False
+    for i, line in enumerate(lines):
+        if span and i == span[0]:
+            section = "topic"
+        elif line.startswith("## "):
+            section = "trial" if TRIAL_HEADING.match(line) else line[3:].strip()
         if not line.lstrip().startswith("|"):
+            prev_table = False
             continue
+        header, prev_table = not prev_table, True
         cells = [c.strip() for c in re.split(r"(?<!\\)\|", line.strip().strip("|"))]
         if all(SEPARATOR.match(c) for c in cells if c):
             continue
-        ws = workspace_of(cells[0]) if cells else None
-        if ws:
-            out.append((ws, cells[1] if len(cells) > 1 else ""))
+        if section == "topic":
+            ws = workspace_of(cells[0]) if cells else None
+        else:
+            rest = re.split(r"(?<!\\)\|", line.strip()[1:], maxsplit=1)
+            ws = workspace_of(rest[1]) if len(rest) > 1 else None
+        placeholder = is_placeholder(cells[0].strip("`").strip()) if cells else True
+        out.append(IndexRow(section, i + 1, cells, ws, header, ws is None and not header and not placeholder))
     return out
+
+
+def parse_topics(text: str) -> list[tuple[str, str]]:
+    """(workspace, about) for each row of the `## Topic workspaces` table: workspaces with no code
+    repo. They are listed for choosing by name and never take part in repo matching."""
+    return [(r.workspace, r.cells[1] if len(r.cells) > 1 else "")
+            for r in index_rows(text) if r.section == "topic" and r.workspace]
 
 
 def parse_index(text: str) -> tuple[list[Row], list[Row], bool, bool]:

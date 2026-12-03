@@ -282,6 +282,20 @@ topics = wc.parse_topics((topical / "Projects" / "WorkspaceIndex.md").read_text(
 check(topics == [("Projects/Kitchen", "Kitchen renovation"), ("Projects/Alpha2", "alpha-adjacent talk prep")],
       "parse_topics returns each topic workspace and what it is about", str(topics))
 check(wc.parse_topics(INDEX_HEAD + "| alpha | [[Alpha/Overview]] |\n") == [], "no section: no topics")
+rows = wc.index_rows(
+    "# Idx\n\n| Repo | Workspace |\n|---|---|\n| `a` | [[Projects/A/Overview]] |\n| `b` | no link |\n"
+    "\n## Trial workspaces\n\n| Repo | Workspace |\n|---|---|\n| `c` | [[Projects/C/Overview]] |\n"
+    "\n## Topic workspaces\n\n| Workspace | About |\n|---|---|\n| [[Projects/T/Overview]] | talks |\n"
+    "| no link here | x |\n| _none_ | |\n")
+got = [(r.section, r.line, r.workspace, r.unreadable) for r in rows if not r.header]
+check(got == [("", 5, "Projects/A", False), ("", 6, None, True), ("trial", 12, "Projects/C", False),
+              ("topic", 18, "Projects/T", False), ("topic", 19, None, True), ("topic", 20, None, False)],
+      "index_rows returns every section's rows with section and line number", str(got))
+check([r.cells for r in rows if r.section == "topic" and r.workspace] == [["[[Projects/T/Overview]]", "talks"]],
+      "index_rows keeps each row's cells")
+check(wc.index_rows(INDEX_HEAD) == [] or all(r.header for r in wc.index_rows(INDEX_HEAD)),
+      "an index with no rows has no data rows")
+check(wc.read_index(legacy)[0] == "Projects/_index.md", "the legacy index name is read")
 hostile = make_vault("hostile", '| alpha | [[A"b c=d/Overview]] |\n| beta | [[B/Overview]] |\n')
 r = run(hostile, alpha, CODE)
 check(r["workspace"] == "-" and r["match"] == "unmatched", "a workspace name with quotes or `=` is not a workspace", str(r))
