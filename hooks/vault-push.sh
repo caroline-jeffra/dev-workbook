@@ -20,11 +20,13 @@
 # (the `vault_lock.py run` wrapper below, closeout or the app) keeps holding its own copy.
 #
 # The commit phase waits DEVWB_COMMIT_LOCK_WAIT seconds (default 10; nan, inf, a negative or junk is
-# the default) for the vault lock; if another writer still holds it, nothing is committed or pushed
-# this time and the next session end retries. Without Python, or when the lock wrapper itself fails
-# (status 74, 126, 127, 1 or any other it cannot have got from the commit phase), the commit phase
-# runs unlocked with one line saying so: every writer that takes the lock is Python, so a missing
-# Python means none can be running, and a wrapper that fails must not turn into a silent no-commit.
+# the default) for the vault lock; if another writer still holds it, nothing new is committed this
+# time (commits an earlier session left unpushed still go) and the next session end retries. Without
+# Python, or when the lock wrapper itself fails (status 74, 126, 127, 1 or any other it cannot have
+# got from the commit phase), the commit phase runs unlocked with one line saying so: every writer
+# that takes the lock is Python, so a missing Python means none can be running, and a wrapper that
+# fails must not turn into a silent no-commit. A signal death (status 128 and up) is not rerun: an
+# unlocked rerun could interleave with the next lock holder.
 #
 # Fails open on every path: if anything is missing or goes wrong, exit 0 so a hook bug can never
 # break the user's session teardown.
@@ -123,7 +125,14 @@ if [ -z "${1-}" ]; then
   case "$rc" in
     0|3|4) ;;
     75)
-      say "vault changes are NOT committed or pushed this time: another process holds the vault lock. The next session end retries."
+      # Nothing new is committed, but commits an earlier session left unpushed still go: the push
+      # phase needs no lock.
+      say "vault changes are NOT committed this time: another process holds the vault lock. The next session end retries."
+      rc=4 ;;
+    12[89]|1[3-9][0-9]|2[0-9][0-9])
+      # The commit phase (or the wrapper) was killed by a signal: a rerun without the lock could
+      # interleave with the writer that takes the lock next, so stop here.
+      say "vault changes are NOT committed this time: the commit step was stopped (status $rc). The next session end retries."
       exit 0 ;;
     *)
       # The wrapper failed (or Python is missing): run the commit phase unlocked, as without Python.

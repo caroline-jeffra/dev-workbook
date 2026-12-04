@@ -234,6 +234,10 @@ try:
           "it exits 75 when busy, and says so on stderr", f"{r.returncode} {r.stderr!r}")
 finally:
     release(p)
+r = subprocess.run([sys.executable, str(script), "run", str(v), "--wait", "2", "--",
+                    sys.executable, "-c", "import os,signal; os.kill(os.getpid(), signal.SIGTERM)"],
+                   capture_output=True, text=True, env=env0)
+check(r.returncode == 143, "a command killed by a signal reads as the shell's 128+N", str(r.returncode))
 r = subprocess.run([sys.executable, str(script), "run", str(TMP / "nowhere"), "--", "true"],
                    capture_output=True, text=True, env=env0)
 check(r.returncode == 2, "a missing vault exits 2", str(r.returncode))

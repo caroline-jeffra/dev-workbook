@@ -103,7 +103,7 @@ def effective_wait(wait: float | None) -> float:
     wait (the writers' own defaults are only ceilings), so a tester or a user can shorten them all."""
     if wait is None:
         return wait_seconds()
-    if not math.isfinite(wait) or wait < 0:      # nan and inf would wait forever; a negative is no wait
+    if not math.isfinite(wait) or wait < 0:      # nan and inf would wait forever; a negative is the default too
         return wait_seconds()
     return min(wait, wait_seconds()) if "DEVWB_LOCK_WAIT" in os.environ else wait
 
@@ -287,7 +287,8 @@ def main(argv: list[str] | None = None) -> int:
         with locked(vault, a.wait, who=a.who) as held:
             env, fds = held.child_args()
             try:
-                return subprocess.run(command, env=env, pass_fds=fds).returncode
+                rc = subprocess.run(command, env=env, pass_fds=fds).returncode
+                return 128 - rc if rc < 0 else rc    # a signal death reads as the shell's 128+N
             except OSError as exc:
                 print(f"vault_lock: cannot run {command[0]}: {exc}", file=sys.stderr)
                 return 127
