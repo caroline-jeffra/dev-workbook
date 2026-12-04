@@ -7,6 +7,9 @@
 
     vault_lock.py run VAULT [--wait N] [--who NAME] -- CMD...    # for shell hooks
 
+`run` exits with the command's status, 75 when the lock stayed busy and 74 when it could not be
+taken for another reason. A `--wait` that is not a finite, non-negative number is the default wait.
+
 One exclusive `flock` per vault, on `~/.local/state/dev-workbook/locks/vault-<st_dev>-<st_ino>.lock`.
 The name comes from `HOME` and the vault folder's device and inode only (no TMPDIR, no
 XDG_STATE_HOME, no git call, no path string), so every process of one user agrees on the file for
@@ -35,6 +38,10 @@ takes the lock passes the open descriptor (`pass_fds`) and DEVWB_VAULT_LOCK_HELD
 `child_args`. The child skips the wait only when that descriptor is open and is the vault's lock
 file. A process that has the variable but not the descriptor waits as normal; the variable is never
 set in a holder's own environment.
+
+The descriptor is for the holder's direct child only. A child that starts long-lived processes (git
+and what it spawns, ssh) closes it first, as `vault-push.sh` does at the start of both its phases,
+so nothing detached keeps the flock after the holder lets go.
 """
 
 from __future__ import annotations
@@ -57,7 +64,8 @@ WAIT = 60.0
 HELD_ENV = "DEVWB_VAULT_LOCK_HELD"
 WHO_MAX = 60
 EXIT_BUSY = 75
-EXIT_UNLOCKED = 74      # the lock could not be taken for a reason other than busy
+EXIT_UNLOCKED = 74      # the lock could not be taken for a reason other than busy; the shell caller
+#                         also treats any other status it does not know (126, 127, 1, 2) as "no lock"
 
 _flock = fcntl.flock             # a seam for tests: a flock error that is not 'busy' must propagate
 _local = threading.local()      # this thread's holds: {(dev, ino): Held}
@@ -95,8 +103,19 @@ def effective_wait(wait: float | None) -> float:
     wait (the writers' own defaults are only ceilings), so a tester or a user can shorten them all."""
     if wait is None:
         return wait_seconds()
-    wait = max(wait, 0.0)
+    if not math.isfinite(wait) or wait < 0:      # nan and inf would wait forever; a negative is no wait
+        return wait_seconds()
     return min(wait, wait_seconds()) if "DEVWB_LOCK_WAIT" in os.environ else wait
+
+
+def parse_wait(text: object, default: float | None) -> float | None:
+    """A wait from a command line or the environment: a finite, non-negative number of seconds,
+    else `default` (nan, inf, a negative number or junk never means 'wait forever')."""
+    try:
+        value = float(text)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return default
+    return value if math.isfinite(value) and value >= 0 else default
 
 
 def lock_path(vault: Path) -> tuple[Path, tuple[int, int]]:
@@ -251,7 +270,7 @@ def main(argv: list[str] | None = None) -> int:
     sub = ap.add_subparsers(dest="cmd", required=True)
     run = sub.add_parser("run", help="vault_lock.py run VAULT [--wait N] [--who NAME] -- CMD...")
     run.add_argument("vault")
-    run.add_argument("--wait", type=float, default=None)
+    run.add_argument("--wait", type=lambda t: parse_wait(t, None), default=None)
     run.add_argument("--who", default="")
     argv = sys.argv[1:] if argv is None else list(argv)
     split = argv.index("--") if "--" in argv else len(argv)     # argparse would swallow the command's own flags

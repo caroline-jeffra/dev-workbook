@@ -7,16 +7,24 @@
 # Two phases, so a network push never holds the vault lock (vault_lock.py):
 #
 #   vault-push.sh          both: the commit phase under the vault lock, then the push phase
-#   vault-push.sh commit   guards, selection, `git add`, commit. Exit 0: the push phase may run (it
-#                          committed, or there was nothing to commit and earlier commits may wait to
-#                          be pushed); exit 1: it declined (a failed add or commit, a merge in
-#                          progress, conflicts, a detached HEAD). Never exits 75.
+#   vault-push.sh commit   guards, selection, `git add`, commit. Exit 0: it committed, the push phase
+#                          may run; exit 4: nothing new was committed, the push phase may still run
+#                          (earlier commits may wait to be pushed); exit 3: it declined, do not push
+#                          (a failed add or commit, a merge in progress, conflicts, a detached HEAD).
+#                          Never exits 75.
 #   vault-push.sh push     the push alone, with no lock held
 #
-# The commit phase waits DEVWB_COMMIT_LOCK_WAIT seconds (default 10) for the vault lock; if another
-# writer still holds it, nothing is committed or pushed this time and the next session end retries.
-# Without Python the commit phase runs unlocked: every writer that takes the lock is Python, so
-# none can be running.
+# Both phases close an inherited vault-lock descriptor (DEVWB_VAULT_LOCK_HELD) and unset the variable
+# before anything else, so a long-lived process they start (git gc --auto, fsmonitor, an ssh
+# ControlPersist master) never keeps the flock, and the network push never runs under it. The holder
+# (the `vault_lock.py run` wrapper below, closeout or the app) keeps holding its own copy.
+#
+# The commit phase waits DEVWB_COMMIT_LOCK_WAIT seconds (default 10; nan, inf, a negative or junk is
+# the default) for the vault lock; if another writer still holds it, nothing is committed or pushed
+# this time and the next session end retries. Without Python, or when the lock wrapper itself fails
+# (status 74, 126, 127, 1 or any other it cannot have got from the commit phase), the commit phase
+# runs unlocked with one line saying so: every writer that takes the lock is Python, so a missing
+# Python means none can be running, and a wrapper that fails must not turn into a silent no-commit.
 #
 # Fails open on every path: if anything is missing or goes wrong, exit 0 so a hook bug can never
 # break the user's session teardown.
@@ -82,7 +90,21 @@ push_if_safe() {
 
 # --- Phases ------------------------------------------------------------------
 
+# release_lock_fd — close the vault-lock descriptor this process inherited and forget the variable.
+# Only the digits of a descriptor above 2 are ever used; bash 3.2 needs the eval to close a computed fd.
+release_lock_fd() {
+  local fd="${DEVWB_VAULT_LOCK_HELD-}"
+  unset DEVWB_VAULT_LOCK_HELD
+  case "$fd" in
+    ''|*[!0-9]*) return 0 ;;
+  esac
+  [ "$fd" -gt 2 ] 2>/dev/null || return 0
+  eval "exec $fd>&-" 2>/dev/null
+  return 0
+}
+
 if [ "${1-}" = push ]; then
+  release_lock_fd
   [ -n "$(git -C "$VAULT" remote 2>/dev/null)" ] || exit 0
   if [ -n "${DEVWB_COMMITTED:-}" ]; then
     push_if_safe "vault committed locally but the push failed"
@@ -95,24 +117,32 @@ fi
 
 if [ -z "${1-}" ]; then
   unset DEVWB_COMMITTED
-  before="$(git -C "$VAULT" rev-parse -q --verify HEAD 2>/dev/null)"
-  run_locked "$VAULT" "${DEVWB_COMMIT_LOCK_WAIT:-10}" vault-push bash "$0" commit
+  commit_wait="$(wait_or_default "${DEVWB_COMMIT_LOCK_WAIT-}" 10)"
+  run_locked "$VAULT" "$commit_wait" vault-push bash "$0" commit
   rc=$?
   case "$rc" in
-    0) ;;
-    1) exit 0 ;;                 # declined: the commit phase said why
+    0|3|4) ;;
     75)
       say "vault changes are NOT committed or pushed this time: another process holds the vault lock. The next session end retries."
       exit 0 ;;
     *)
-      say "vault changes are NOT committed or pushed this time: the vault lock could not be taken (status $rc)."
-      exit 0 ;;
+      # The wrapper failed (or Python is missing): run the commit phase unlocked, as without Python.
+      say "the vault lock was unavailable (status $rc): committing without it."
+      bash "$0" commit
+      rc=$?
+      ;;
   esac
-  [ "$(git -C "$VAULT" rev-parse -q --verify HEAD 2>/dev/null)" = "$before" ] || export DEVWB_COMMITTED=1
+  case "$rc" in
+    0) export DEVWB_COMMITTED=1 ;;
+    4) ;;
+    *) exit 0 ;;                 # declined (3): the commit phase said why
+  esac
   exec bash "$0" push
 fi
 
 [ "$1" = commit ] || exit 0
+
+release_lock_fd
 
 # An operation is in progress if git is holding any of these state files. Checked by
 # `rev-parse --git-path` so this is correct inside a linked worktree or a submodule, where
@@ -138,7 +168,7 @@ done
 
 if [ -n "$in_progress" ]; then
   say "vault has $in_progress in progress — not committing. Finish or abort it, then the next session will flush."
-  exit 1
+  exit 3
 fi
 
 # Unmerged paths, belt-and-braces. A conflicted merge is caught above by MERGE_HEAD, but a
@@ -146,7 +176,7 @@ fi
 # `git checkout --merge`), and committing one writes conflict markers into a note.
 if [ -n "$(git -C "$VAULT" ls-files -u 2>/dev/null)" ]; then
   say "vault has unresolved conflicts — not committing. Resolve them, then the next session will flush."
-  exit 1
+  exit 3
 fi
 
 # Detached HEAD: a commit here is reachable from no branch, so the next checkout orphans it
@@ -154,7 +184,7 @@ fi
 # to commit at all.
 if ! git -C "$VAULT" symbolic-ref -q HEAD >/dev/null 2>&1; then
   say "vault is on a detached HEAD — not committing, since the commit would not be on any branch. Check out a branch to flush."
-  exit 1
+  exit 3
 fi
 
 # --- Work detection ----------------------------------------------------------
@@ -162,7 +192,7 @@ fi
 # Anything to do? Staged, unstaged, or untracked changes all count.
 if [ -z "$(git -C "$VAULT" status --porcelain 2>/dev/null)" ]; then
   # Nothing new locally; an earlier push may have failed, which the push phase retries.
-  exit 0
+  exit 4
 fi
 
 # --- Selecting what to commit ------------------------------------------------
@@ -264,7 +294,7 @@ fi
 
 if [ "${#to_commit[@]}" -eq 0 ] && [ "${#staged_only[@]}" -eq 0 ]; then
   # Nothing the plugin owns changed. The push phase still flushes unpushed commits from an earlier session.
-  exit 0
+  exit 4
 fi
 
 # --- Commit and push ---------------------------------------------------------
@@ -280,7 +310,7 @@ date_stamp="$(date +%Y-%m-%d 2>/dev/null || echo session)"
 # --literal-pathspecs throughout: a note named `a[1].md` or `:(glob)x` is a file name, not a pattern.
 if [ "${#to_commit[@]}" -gt 0 ] && ! add_err="$(git -C "$VAULT" --literal-pathspecs add -- "${to_commit[@]}" 2>&1)"; then
   say "could not stage vault changes: ${add_err%%$'\n'*}"
-  exit 1
+  exit 3
 fi
 
 # The commit names its paths. A bare `git commit` takes the whole index, so anything already staged
@@ -302,7 +332,7 @@ if ! commit_err="$(git -C "$VAULT" --literal-pathspecs commit -m "vault: session
       say "vault changes are NOT committed: ${commit_err%%$'\n'*}"
       ;;
   esac
-  exit 1
+  exit 3
 fi
 
 # Committed. The push phase (`vault-push.sh push`) runs after this one releases the vault lock: a

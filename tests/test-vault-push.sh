@@ -393,7 +393,7 @@ run_hook vault-push.sh "$v"
 assert_contains "$(tracked "$v")" 'Projects/locked.md' 'the next unlocked run commits'
 assert_eq "$(gitq "$v" rev-parse origin/main)" "$(gitq "$v" rev-parse HEAD)" 'and pushes'
 
-# The commit phase alone: 0 when the push may run, 1 when it declined, and never 75.
+# The commit phase alone: 0 committed, 4 nothing new but the push may run, 3 declined; never 75.
 v="$(build_vault phase-commit)"
 printf '# new\n' > "$v/Projects/phase.md"
 HOME="$TEST_TMP/home.$$" DEVWB_VAULT="$v" bash "$HOOKS/vault-push.sh" commit >/dev/null 2>&1
@@ -404,12 +404,12 @@ HOME="$TEST_TMP/home.$$" DEVWB_VAULT="$v" bash "$HOOKS/vault-push.sh" push >/dev
 assert_eq 0 "$(git -C "$v" rev-list --count '@{upstream}..HEAD')" 'the push phase: pushes it'
 v="$(build_vault phase-clean)"
 HOME="$TEST_TMP/home.$$" DEVWB_VAULT="$v" bash "$HOOKS/vault-push.sh" commit >/dev/null 2>&1
-assert_eq 0 "$?" 'the commit phase: exit 0 on a clean tree'
+assert_eq 4 "$?" 'the commit phase: exit 4 on a clean tree (nothing new, the push may run)'
 v="$(build_vault phase-declined)"
 gitq "$v" checkout -q --detach
 printf '# new\n' > "$v/Projects/phase.md"
 HOME="$TEST_TMP/home.$$" DEVWB_VAULT="$v" bash "$HOOKS/vault-push.sh" commit >/dev/null 2>&1
-assert_eq 1 "$?" 'the commit phase: exit 1 when it declines (a detached HEAD)'
+assert_eq 3 "$?" 'the commit phase: exit 3 when it declines (a detached HEAD)'
 v="$(build_vault phase-held)"
 printf '# new\n' > "$v/Projects/phase.md"
 hold_vault_lock "$v"
@@ -435,5 +435,117 @@ printf '# new\n' > "$v/Projects/nopy.md"
 HOOK_OUT="$(env -i PATH="$nopy" HOME="$TEST_TMP/home.$$" DEVWB_VAULT="$v" "$nopy/bash" "$HOOKS/vault-push.sh" 2>&1)"
 assert_contains "$(tracked "$v")" 'Projects/nopy.md' 'with Python off PATH the commit still happens'
 assert_eq "$(gitq "$v" rev-parse origin/main)" "$(gitq "$v" rev-parse HEAD)" 'and the push'
+
+# --- the lock descriptor does not leak ------------------------------------------------------
+lockfile_of() { HOME="$TEST_TMP/home.$$" python3 -c '
+import sys; sys.path.insert(0, sys.argv[1])
+import vault_lock; from pathlib import Path
+print(vault_lock.lock_path(Path(sys.argv[2]))[0])' "$HOOKS" "$1"; }
+lock_free() { HOME="$TEST_TMP/home.$$" python3 -c '
+import sys; sys.path.insert(0, sys.argv[1])
+import vault_lock; from pathlib import Path
+try:
+    with vault_lock.locked(Path(sys.argv[2]), wait=0.2): pass
+except vault_lock.Busy: sys.exit(1)' "$HOOKS" "$1"; }
+
+v="$(build_vault leak-commit)"
+mkdir -p "$TEST_TMP/leak-hooks"
+printf '#!/bin/sh\nsleep 20 >/dev/null 2>&1 </dev/null &\necho $! > "%s/leak.pid"\n' "$TEST_TMP" > "$TEST_TMP/leak-hooks/post-commit"
+chmod +x "$TEST_TMP/leak-hooks/post-commit"
+gitq "$v" config core.hooksPath "$TEST_TMP/leak-hooks"
+printf '# new\n' > "$v/Projects/leak.md"
+run_hook vault-push.sh "$v"
+assert_contains "$(tracked "$v")" 'Projects/leak.md' 'leak: the commit happened'
+for _ in 1 2 3 4 5 6 7 8 9 10; do [ -s "$TEST_TMP/leak.pid" ] && break; sleep 0.1; done
+lock_free "$v"
+assert_eq 0 "$?" 'a detached process started under the commit phase does not keep the lock'
+kill "$(cat "$TEST_TMP/leak.pid" 2>/dev/null)" 2>/dev/null
+
+v="$(build_vault leak-push)"
+mkdir -p "$TEST_TMP/leak-push-hooks"
+printf '#!/bin/sh\n{ [ -e /dev/fd/9 ] && echo fd-open || echo fd-closed; echo "env=${DEVWB_VAULT_LOCK_HELD-unset}"; } > "%s/leak-push.out"\n' "$TEST_TMP" > "$TEST_TMP/leak-push-hooks/pre-push"
+chmod +x "$TEST_TMP/leak-push-hooks/pre-push"
+gitq "$v" config core.hooksPath "$TEST_TMP/leak-push-hooks"
+printf 'x\n' >> "$v/Projects/Note.md"; gitq "$v" commit -qam 'vault: session updates 2026-01-01'
+lf="$(lockfile_of "$v")"
+HOME="$TEST_TMP/home.$$" DEVWB_VAULT="$v" DEVWB_VAULT_LOCK_HELD=9 bash "$HOOKS/vault-push.sh" push 9>>"$lf" >/dev/null 2>&1
+assert_eq 'fd-closed
+env=unset' "$(cat "$TEST_TMP/leak-push.out" 2>/dev/null)" 'the push phase runs without the lock descriptor and variable'
+assert_eq 0 "$(git -C "$v" rev-list --count '@{upstream}..HEAD')" 'leak: and it pushed'
+
+# Under an inherited lock the no-argument run still commits (run_locked sees the lock).
+v="$(build_vault inherited2)"
+printf '# new\n' > "$v/Projects/inh.md"
+lf="$(lockfile_of "$v")"
+HOME="$TEST_TMP/home.$$" python3 - "$HOOKS" "$v" "$HOOKS/vault-push.sh" <<'PY' >/dev/null 2>&1
+import os, subprocess, sys
+sys.path.insert(0, sys.argv[1])
+import vault_lock
+from pathlib import Path
+with vault_lock.locked(Path(sys.argv[2]), who="app") as held:
+    env, fds = held.child_args({**os.environ, "DEVWB_VAULT": sys.argv[2]})
+    subprocess.run(["bash", sys.argv[3]], env=env, pass_fds=fds, timeout=60)
+PY
+assert_contains "$(tracked "$v")" 'Projects/inh.md' 'under a holder that passed its descriptor, the no-argument run commits'
+assert_eq 0 "$(git -C "$v" rev-list --count '@{upstream}..HEAD')" 'and pushes'
+
+# --- a failed wrapper is not a silent no-commit ----------------------------------------------
+shim="$TEST_TMP/shim-bin"
+mkdir -p "$shim"
+for c in bash sh env git cat date sed tr head mkdir rm mktemp sleep kill find grep dirname wc printf uname basename awk cut sort; do
+  p="$(command -v "$c" 2>/dev/null)" && [ -x "$p" ] && ln -sf "$p" "$shim/$c"
+done
+shim_run() { # <name> <python3 shim body>
+  v="$(build_vault "$1")"
+  printf '# new\n' > "$v/Projects/shim.md"
+  printf '#!/bin/sh\n%s\n' "$2" > "$shim/python3"; chmod +x "$shim/python3"
+  HOOK_OUT="$(env -i PATH="$shim" HOME="$TEST_TMP/home.$$" DEVWB_VAULT="$v" "$shim/bash" "$HOOKS/vault-push.sh" 2>&1)"
+}
+for spec in 'import-crash|exit 1' 'status-74|exit 74' 'status-126|exit 126' 'status-127|exit 127'; do
+  shim_run "wrapper-${spec%%|*}" "${spec#*|}"
+  assert_contains "$(tracked "$v")" 'Projects/shim.md' "wrapper ${spec%%|*}: falls back to an unlocked commit"
+  assert_eq 1 "$(printf '%s\n' "$HOOK_OUT" | grep -c 'lock could not be taken\|lock was unavailable')" "wrapper ${spec%%|*}: one line says the lock was unavailable"
+  assert_eq "$(gitq "$v" rev-parse origin/main)" "$(gitq "$v" rev-parse HEAD)" "wrapper ${spec%%|*}: and pushes"
+done
+# python failing at import for real
+v="$(build_vault wrapper-import)"
+printf '# new\n' > "$v/Projects/shim.md"
+printf '#!/bin/sh\nexec /usr/bin/false\n' > "$shim/python3"
+HOOK_OUT="$(env -i PATH="$shim" HOME="$TEST_TMP/home.$$" DEVWB_VAULT="$v" "$shim/bash" "$HOOKS/vault-push.sh" 2>&1)"
+assert_contains "$(tracked "$v")" 'Projects/shim.md' 'python failing at start: the commit still happens'
+# a declined commit phase under a working wrapper does not push
+v="$(build_vault wrapper-declined)"
+gitq "$v" checkout -q --detach
+printf '# new\n' > "$v/Projects/d.md"
+run_hook vault-push.sh "$v"
+assert_not_contains "$(tracked "$v")" 'Projects/d.md' 'a declined commit phase commits nothing'
+assert_not_contains "$HOOK_OUT" 'lock' 'and is not reported as a lock problem'
+
+# --- the push phase's message comes from the commit phase's own status -----------------------
+v="$(build_vault msg-committed)"
+printf '# new\n' > "$v/Projects/m.md"
+mkdir -p "$TEST_TMP/msg-hooks"
+printf '#!/bin/sh\nexit 1\n' > "$TEST_TMP/msg-hooks/pre-push"; chmod +x "$TEST_TMP/msg-hooks/pre-push"
+gitq "$v" config core.hooksPath "$TEST_TMP/msg-hooks"
+run_hook vault-push.sh "$v"
+assert_contains "$HOOK_OUT" 'committed locally but the push failed' 'a run that committed says so when the push fails'
+v="$(build_vault msg-other)"
+gitq "$v" config core.hooksPath "$TEST_TMP/msg-hooks"
+# another commit lands while the commit phase waits for the lock; this run commits nothing
+hold_vault_lock "$v"
+( printf 'other\n' >> "$v/Projects/Note.md"; gitq "$v" commit -qam 'vault: session updates 2026-01-01'; printf '\n' >&7 ) &
+DEVWB_COMMIT_LOCK_WAIT=5 run_hook vault-push.sh "$v"
+wait
+exec 7>&-
+assert_not_contains "$HOOK_OUT" 'committed locally but the push failed' 'a commit that landed while waiting is not reported as this run'"'"'s'
+assert_contains "$HOOK_OUT" 'unpushed commits from an earlier session' 'it is reported as an earlier session'"'"'s'
+
+# --- wait values -----------------------------------------------------------------------------
+. "$HOOKS/lib.sh"
+for raw in nan inf -1 -inf junk ''; do
+  assert_eq 10 "$(wait_or_default "$raw" 10)" "DEVWB_COMMIT_LOCK_WAIT='$raw' falls back to 10"
+done
+assert_eq 0.3 "$(wait_or_default 0.3 10)" 'a finite wait is kept'
+assert_eq 3 "$(wait_or_default 3 10)" 'an integer wait is kept'
 
 finish

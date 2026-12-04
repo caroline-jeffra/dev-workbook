@@ -360,6 +360,10 @@ try:
     r = subprocess.run([sys.executable, str(HOOKS / "vault_spool.py"), "apply", str(v), "", "--wait", "0.3"],
                        capture_output=True, text=True)
     check(r.returncode == 0 and r.stdout.count("\n") == 1 and "left unapplied" in r.stdout, "the CLI takes --wait", r.stdout + r.stderr)
+    for raw in ("nan", "inf", "-1"):
+        check(vs.parse_wait_args(["apply", str(v), "--wait", raw]) == (10.0, ["apply", str(v)]),
+              f"spool --wait {raw} falls back to the 10 s default")
+    check(vs.parse_wait_args(["apply", str(v), "--wait", "2"]) == (2.0, ["apply", str(v)]), "and a finite --wait is kept")
 finally:
     holder.communicate("\n", timeout=30)
 msgs = vs.apply(v)
