@@ -280,6 +280,14 @@ try:
         lines = r.stderr.strip().splitlines()
         check(r.returncode == 1 and r.stdout == "" and len(lines) == 1 and lines[0].startswith("dev-workbook split:"),
               f"refuses {label}", f"{r.returncode} {r.stdout!r} {r.stderr!r}")
+    idx = v / "Projects" / "WorkspaceIndex.md"
+    idx.write_text(idx.read_text() + "| [[Projects/NoProject/Overview]] | Config without project |\n")
+    make_workspace(v, "NoProject")
+    write(v / "Projects" / "NoProject" / ".vault-config.json", json.dumps({"topics": {}}))
+    r = cli("split", "--workspace", "Projects/NoProject", vault=v)
+    lines = r.stderr.strip().splitlines()
+    check(r.returncode == 1 and r.stdout == "" and len(lines) == 1 and lines[0].startswith("dev-workbook split: failed:")
+          and str(v) not in r.stderr, "a config without `project` fails with one `failed:` line, exit 1", f"{r.returncode} {r.stderr!r}")
     r = cli("split", vault=v)
     check(r.returncode == 2 and r.stdout == "", "a missing --workspace is a usage error", f"{r.returncode} {r.stderr!r}")
 finally:
