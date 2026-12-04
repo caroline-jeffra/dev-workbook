@@ -11,9 +11,14 @@ edges whose two ends land in the same group in at least 90% of the runs, and rep
 set of kept edges that is a small, tightly linked group as a candidate for a new workspace.
 
 Nodes are the workspace's notes except its structural root files, logs, notes of an index type and
-generated notes. An edge is a wikilink in a note's prose that names exactly one other node, resolved
-by path suffix as the vault's other link checks do. A link that adds no edge is counted under
-`dropped`, so an empty result can be explained.
+generated notes, and a note whose path has control characters (counted as `skipped`: the app's tools
+cannot pass such a path on). An edge is a wikilink in a note's prose (code and HTML comments removed)
+that names exactly one other node, resolved by path suffix as the vault's other link checks do. A
+link that adds no edge is counted under `dropped`, so an empty result can be explained; a link to an
+attachment (a name with a file suffix that names no note) is not a note link and is not counted.
+Repeated links and a note's links to itself add nothing and are not counted.
+
+The runs stop early, and `runs` says how many ran, when they would pass BUDGET seconds.
 
 It refuses, with a one-line reason on stderr and exit 1, a --workspace outside Projects/, one that is
 missing or not a workspace, a symlink, one that is not a row under the index's `## Topic workspaces`.
@@ -26,8 +31,11 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import random
+import re
 import sys
+import time
 from collections import Counter
 from pathlib import Path
 
@@ -46,6 +54,10 @@ MAX_SHARE = 0.5           # a candidate holds at most this share of the nodes
 MIN_COHESION = 0.8
 MIN_WEAK_COHESION = 0.6   # below MIN_COHESION but this high: reported as `weaker`, a less clear-cut split
 UNLINKED_SHOWN = 10
+BUDGET = 90.0             # seconds for the runs, under the app's 120 s timeout for a CLI call
+CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f]")
+COMMENT = re.compile(r"<!--.*?-->", re.S)
+NOTE_SUFFIXES = (".md", vm.DRAWING_SUFFIX)
 TITLE_CAP = 200
 
 
@@ -83,11 +95,45 @@ def suffix_index(paths: list[str]) -> dict[str, list[str]]:
     return index
 
 
+def through_link(vault: Path, rels: list[str]) -> set[str]:
+    """The vault-relative paths among `rels` that sit under a symlinked folder: rglob follows those,
+    so their notes would be listed twice and every link to them would look ambiguous."""
+    seen: dict[str, bool] = {}
+
+    def linked(d: str) -> bool:
+        if not d:
+            return False
+        if d not in seen:
+            seen[d] = linked(d.rpartition("/")[0]) or (vault / d).is_symlink()
+        return seen[d]
+
+    return {r for r in rels if linked(r.rpartition("/")[0])}
+
+
+def targets(text: str) -> list[tuple[str, bool]]:
+    """(target, maybe a file) for each wikilink in prose. Like `vault_maintain.link_targets`, but a
+    target with a short dotted suffix (`[[Release 2.1]]`) is kept, since it may name a note; whether
+    it does is settled by resolving it. Embeds of files that are not notes are skipped."""
+    found = []
+    for embed, inner in vm.WIKILINK.findall(COMMENT.sub("", text)):
+        target = re.split(r"\\?\||#", inner, maxsplit=1)[0].strip()
+        if not target:
+            continue
+        suffix = Path(target).suffix.lower()
+        is_file = bool(suffix) and suffix not in NOTE_SUFFIXES
+        if embed and is_file:
+            continue
+        found.append((target[:-3] if target.lower().endswith(".md") else target, is_file))
+    return found
+
+
 def is_node(n: vm.Note, ws: Path, cfg: vm.Config) -> bool:
     rel = n.path.relative_to(ws)
-    if len(rel.parts) == 1 and n.name in vm.ROOT_FILES:
+    if len(rel.parts) == 1 and (n.name in vm.ROOT_FILES or n.name in vm.LEGACY_ROOT
+                                or n.path.name in cfg.root_notes):
         return False
-    if n.doctype == "log" or cfg.folders.get("log", "Log") in rel.parts[:-1]:
+    logs = {ws_scan.folded(cfg.folders.get("log", "Log")), ws_scan.folded("Log")}
+    if n.doctype == "log" or any(ws_scan.folded(part) in logs for part in rel.parts[:-1]):
         return False
     if n.doctype in cfg.index_types:
         return False
@@ -102,19 +148,33 @@ def build(vault: Path, ws: Path) -> dict:
               if w != ws and w.is_relative_to(ws)]
     notes = [n for n in vm.collect(ws, cfg)
              if not any(n.path.relative_to(vault).as_posix().startswith(w) for w in nested)]
+    linked = through_link(vault, [n.path.relative_to(vault).as_posix() for n in notes])
+    notes = [n for n in notes if n.path.relative_to(vault).as_posix() not in linked]
     nodes = [n for n in notes if is_node(n, ws, cfg)]
+    skipped = [n for n in nodes if CONTROL.search(n.path.relative_to(vault).as_posix())]
+    nodes = [n for n in nodes if n not in skipped]
     by_path = {n.path.relative_to(vault).with_suffix("").as_posix(): n for n in nodes}
-    index = suffix_index(sorted(vm.VaultNames.scan(vault).paths))
+    names = vm.VaultNames.scan(vault)
+    every = sorted(names.paths)
+    hidden = through_link(vault, every)
+    index = suffix_index([p for p in every if p not in hidden])
+    unmanaged = {ws_scan.folded(p) for p in names.unmanaged_paths}
     mine = ws_rel + "/"
 
     edges: set[tuple[str, str]] = set()
     dropped = {"excluded": 0, "other_workspace": 0, "ambiguous": 0, "broken": 0}
     outside: Counter = Counter()
     for src, n in by_path.items():
-        for target in vm.link_targets(vm.strip_code(n.body)):
-            hits = index.get(ws_scan.folded(target.strip("/")), [])
+        for target, is_file in targets(vm.strip_code(n.body)):
+            key = ws_scan.folded(target.strip("/"))
+            hits = index.get(key, [])
             if len(hits) > 1:
                 dropped["ambiguous"] += 1
+            elif not hits and key in unmanaged:
+                dropped["other_workspace"] += 1
+                outside[src] += 1
+            elif not hits and is_file:
+                continue                                    # an attachment, not a note link
             elif not hits:
                 dropped["broken"] += 1
             elif hits[0] in by_path:
@@ -125,7 +185,8 @@ def build(vault: Path, ws: Path) -> dict:
             else:
                 dropped["other_workspace"] += 1
                 outside[src] += 1
-    return {"workspace": ws_rel, "nodes": by_path, "edges": edges, "dropped": dropped, "outside": outside}
+    return {"workspace": ws_rel, "nodes": by_path, "edges": edges, "dropped": dropped, "outside": outside,
+            "skipped": len(skipped)}
 
 
 # --- consensus ---------------------------------------------------------------------------------
@@ -153,16 +214,20 @@ def propagate(adj: list[list[int]], seed: int) -> tuple[list[int], bool]:
     return label, False
 
 
-def consensus(size: int, edges: list[tuple[int, int]]) -> tuple[list[list[int]], int]:
-    """The groups (connected sets of consensus edges, each sorted, ordered by first member) and how
-    many runs hit the sweep cap."""
+def consensus(size: int, edges: list[tuple[int, int]]) -> tuple[list[list[int]], int, int]:
+    """The groups (connected sets of consensus edges, each sorted, ordered by first member), how
+    many runs hit the sweep cap, and how many runs ran (fewer than RUNS when BUDGET ran out)."""
     adj: list[list[int]] = [[] for _ in range(size)]
     for a, b in edges:
         adj[a].append(b)
         adj[b].append(a)
     agree = [0] * len(edges)
-    unconverged = 0
+    unconverged = runs = 0
+    deadline = time.monotonic() + BUDGET
     for seed in range(RUNS):
+        if seed and time.monotonic() > deadline:
+            break
+        runs += 1
         label, settled = propagate(adj, seed)
         unconverged += not settled
         for i, (a, b) in enumerate(edges):
@@ -176,14 +241,14 @@ def consensus(size: int, edges: list[tuple[int, int]]) -> tuple[list[list[int]],
         return x
 
     for (a, b), n in zip(edges, agree):
-        if n >= THRESHOLD * RUNS - 1e-9:
+        if n >= THRESHOLD * runs - 1e-9:
             ra, rb = find(a), find(b)
             if ra != rb:
                 parent[max(ra, rb)] = min(ra, rb)
     groups: dict[int, list[int]] = {}
     for v in range(size):
         groups.setdefault(find(v), []).append(v)
-    return [groups[k] for k in sorted(groups)], unconverged
+    return [groups[k] for k in sorted(groups)], unconverged, runs
 
 
 # --- the result --------------------------------------------------------------------------------
@@ -192,19 +257,32 @@ def split(vault: Path, workspace: str) -> dict:
     ws = check_topic(vault, workspace)
     g = build(vault, ws)
     ws_rel = g["workspace"]
-    paths = sorted(g["nodes"], key=lambda p: nfc(p))              # the order every run starts from
+    paths = sorted(g["nodes"], key=lambda p: (nfc(p), p))         # the order every run starts from
     pos = {p: i for i, p in enumerate(paths)}
     edges = sorted((min(pos[a], pos[b]), max(pos[a], pos[b])) for a, b in g["edges"])
-    groups, unconverged = consensus(len(paths), edges)
+    groups, unconverged, runs = consensus(len(paths), edges)
     degree = Counter(v for e in edges for v in e)
+    group_of = {v: i for i, members in enumerate(groups) for v in members}
+    internal_of: Counter = Counter()
+    external_of: Counter = Counter()
+    for a, b in edges:
+        if group_of[a] == group_of[b]:
+            internal_of[group_of[a]] += 1
+        else:
+            external_of[group_of[a]] += 1
+            external_of[group_of[b]] += 1
+    everyone = frozenset(range(len(paths)))
+    as_sets = {frozenset(m) for m in groups}
 
     candidates, weaker = [], []
-    for members in groups:
+    for i, members in enumerate(groups):
         if len(members) < MIN_SIZE or len(members) > MAX_SHARE * len(paths):
             continue
-        inside = set(members)
-        internal = sum(1 for a, b in edges if a in inside and b in inside)
-        external = sum(1 for a, b in edges if (a in inside) != (b in inside))
+        # Two halves that are each other's complement: report one (the one holding the first
+        # note), not mirror images of the same split.
+        if 2 * len(members) == len(paths) and 0 not in members and everyone - set(members) in as_sets:
+            continue
+        internal, external = internal_of[i], external_of[i]
         cohesion = internal / (internal + external) if internal + external else 0.0
         if cohesion < MIN_WEAK_COHESION:
             continue
@@ -219,18 +297,19 @@ def split(vault: Path, workspace: str) -> dict:
                          "type": vm.one_line(n.doctype, 60)})
         group = {"notes": rows, "internal_links": internal, "external_links": external,
                  "outside_links": sum(g["outside"][paths[v]] for v in members),
-                 "cohesion": round(cohesion, 2), "_key": cohesion}
+                 # Rounded down, so a group under a bar never shows the bar's value.
+                 "cohesion": math.floor(cohesion * 100 + 1e-9) / 100, "_key": cohesion}
         (candidates if cohesion >= MIN_COHESION else weaker).append(group)
     for found in (candidates, weaker):
         found.sort(key=lambda c: (-len(c["notes"]), -c["_key"], nfc(c["notes"][0]["path"])))
         for c in found:
             del c["_key"]
     lonely = [p for p in paths if degree[pos[p]] == 0]
-    return {"workspace": vm.one_line(ws_rel), "notes": len(paths), "links": len(edges), "runs": RUNS,
+    return {"workspace": vm.one_line(ws_rel), "notes": len(paths), "links": len(edges), "runs": runs,
             "threshold": THRESHOLD, "unconverged_runs": unconverged, "candidates": candidates,
             "weaker": weaker,
             "unlinked": {"count": len(lonely), "paths": [p + ".md" for p in lonely[:UNLINKED_SHOWN]]},
-            "dropped": g["dropped"]}
+            "dropped": g["dropped"], "skipped": g["skipped"]}
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -238,18 +317,21 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--vault")
     ap.add_argument("--workspace", required=True)
     a = ap.parse_args(argv)
-    vault = resolve_vault(a.vault)
-    if vault is None or not vault.is_dir():
-        print(f"workspace_split: vault not found: {vault}", file=sys.stderr)
+    raw = resolve_vault(a.vault)
+    if raw is None or not Path(raw).is_dir():
+        print("dev-workbook split: no vault found: pass --vault, or set DEVWB_VAULT or ~/.config/dev-workbook/vault",
+              file=sys.stderr)
         return 2
-    vault = Path(vault).resolve()
+    vault = Path(raw).resolve()
     try:
         result = split(vault, a.workspace)
     except ws_scan.Refusal as exc:
         print(f"dev-workbook split: {vm.one_line(exc, 300)}", file=sys.stderr)
         return 1
     except Exception as exc:                           # noqa: BLE001 - one line, never a traceback
-        text = f"{type(exc).__name__}: {exc}".replace(str(vault) + "/", "").replace(str(vault), "<vault>")
+        text = f"{type(exc).__name__}: {exc}"
+        for spelling in sorted({str(vault), str(raw)}, key=len, reverse=True):
+            text = text.replace(spelling + "/", "").replace(spelling, "<vault>")
         print(f"dev-workbook split: failed: {vm.one_line(text, 300)}", file=sys.stderr)
         return 1
     print(json.dumps(result))
