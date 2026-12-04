@@ -215,7 +215,7 @@ assert_eq 1 "$([ "$head_before" != "$(gitq "$v" rev-parse origin/main)" ] && ech
 assert_eq "$head_before" "$(gitq "$v" rev-parse HEAD)" 'lock held: HEAD did not move'
 assert_file_absent "$v/Projects/Remote.md" 'lock held: the working tree did not move'
 assert_eq 1 "$([ "$elapsed" -lt 20 ] && echo 1 || echo 0)" "lock held: the hook finished inside its 20 s timeout (${elapsed}s)"
-rm -f "$v/Projects/.dev-workbook-version"   # the first start's version record would otherwise be committed as a leftover
+assert_file_absent "$v/Projects/.dev-workbook-version" 'lock held: the version is not claimed against the stale tree'
 run_hook vault-pull.sh "$v"
 assert_contains "$HOOK_OUT" 'Vault pulled to latest' 'the next start, lock free, updates it'
 
@@ -225,7 +225,7 @@ v="$(remote_ahead pull-late)"
 head_before="$(gitq "$v" rev-parse HEAD)"
 fake_home="$TEST_TMP/home.$$"
 HOOK_OUT="$(env -u COPILOT_CLI HOME="$fake_home" DEVWB_VAULT="$v" DEVWB_PULL_DEADLINE=0 bash "$HOOKS/vault-pull.sh" </dev/null 2>&1)"
-assert_contains "$HOOK_OUT" 'Vault fetched but not updated: the fetch left no time to fast-forward' 'out of time: the late line is in the context'
+assert_contains "$HOOK_OUT" 'Vault fetched but not updated: the session start ran out of time before the fast-forward' 'out of time: the late line is in the context'
 assert_eq "$head_before" "$(gitq "$v" rev-parse HEAD)" 'out of time: HEAD did not move'
 
 # The merge phase never reports success from a fail-open path: without lib.sh beside it, it exits 3.
@@ -301,6 +301,15 @@ printf 'local\n' >> "$v/Projects/Note.md"
 gitq "$v" commit -qam 'local work'
 run_hook vault-pull.sh "$v"
 assert_not_contains "$HOOK_OUT" 'pulled to latest' 'diverged: not reported as pulled'
+assert_contains "$HOOK_OUT" 'Vault fetched but the fast-forward was refused or stopped' 'diverged: the refused line, not an offline one'
+
+# A narrowed fetch refspec that does not map the upstream branch: it is still fetched by name and
+# fast-forwarded, as `git pull` did.
+v="$(remote_ahead pull-narrow)"
+gitq "$v" config remote.origin.fetch '+refs/heads/other:refs/remotes/origin/other'
+run_hook vault-pull.sh "$v"
+assert_contains "$HOOK_OUT" 'Vault pulled to latest' 'narrowed refspec: reported as pulled'
+assert_file_exists "$v/Projects/Remote.md" 'narrowed refspec: the working tree has the new note'
 
 section 'Unmanaged folders'
 
