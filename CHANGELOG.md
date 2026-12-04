@@ -14,6 +14,12 @@ are minor.
 
 ## [Unreleased]
 
+### Fixed
+
+- **The session-start pull now takes the vault lock.** v3.20.0 locked every vault writer except the pull, so a fast-forward could replace a note just after another process (an app tool on a second Desktop server, a coding agent's rename or delete) read it, and that process's stale write undid the pulled change. `vault-pull.sh` now fetches with no lock and fast-forwards under the vault lock, waiting at most 3 seconds. If the lock is busy the commits stay fetched but not merged, and the session context says "Vault fetched but not updated: another process holds the vault lock; the next session start updates it." A wrapper that fails falls back to an unlocked fast-forward, as the commit step does; a killed wrapper skips it and reports a failed pull. A branch with no upstream (or a detached HEAD) now says so, instead of reporting an offline pull. Desktop's `start` sync runs the same hook, so the app gets the fix too.
+- Maintenance, spool apply and the app now skip cleanly, with their existing warning, when the home directory cannot be found (the lock path raised the wrong exception type before, and maintain crashed).
+- `vault-push.sh` rejects an unknown argument with a usage line and exit 2 instead of exiting 0.
+
 ## [3.20.0] — 2026-12-04
 
 ### Changed

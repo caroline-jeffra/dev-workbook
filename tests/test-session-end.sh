@@ -245,7 +245,7 @@ t1="$(now)"
 release_vault_lock
 if elapsed_lt "$t0" "$t1" 12; then ok 'a session start with the lock held finishes inside its hook timeout'; else nope 'a session start with the lock held finishes inside its hook timeout' "took $t0 -> $t1"; fi
 assert_eq 0 "$HOOK_RC" 'and exits 0'
-assert_contains "$HOOK_OUT" 'Vault pulled to latest' 'and still reports the pull'
+assert_contains "$HOOK_OUT" 'Vault fetched but not updated: another process holds the vault lock' 'and the fast-forward skips with the busy line'
 assert_eq "$before" "$(commit_ct "$v")" 'the leftover is not committed'
 assert_file_absent "$v/Projects/Alpha/Notes/Held.md" 'the spool is not applied'
 assert_contains "$HOOK_OUT" 'left unapplied for the next session end' 'and says so'

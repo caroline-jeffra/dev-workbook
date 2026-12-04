@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # SessionStart hook: pull the vault to latest once per session (startup|resume),
-# so the whole session works from the latest remote state. Paired with vault-push.sh (SessionEnd),
+# so the whole session works from the latest remote state: a fetch with no lock, then a fast-forward
+# under the vault lock (vault_lock.py), skipped with one line if the lock stays busy. Paired with vault-push.sh (SessionEnd),
 # which commits and pushes once at the end: the skills themselves never pull, commit, or push.
 #
 # Fails open on every path: if anything is missing or goes wrong, exit 0 with no output so a
