@@ -127,6 +127,35 @@ with vault_lock.locked(v):
 check(mode == 0o600, "the file is mode 0600", oct(mode))
 check(path.exists(), "and it is never deleted")
 
+section("No home directory")
+NOHOME = (
+    "import os, pwd, sys\n"
+    "sys.path.insert(0, sys.argv[1])\n"
+    "def nobody(*_a): raise KeyError('no passwd entry')\n"
+    "pwd.getpwuid = nobody\n"
+    "import vault_lock\n"
+    "from pathlib import Path\n"
+    "if sys.argv[2] == 'locked':\n"
+    "    try:\n"
+    "        with vault_lock.locked(Path(sys.argv[3])): pass\n"
+    "        print('locked')\n"
+    "    except OSError: print('OSError')\n"
+    "    except Exception as exc: print(type(exc).__name__)\n"
+    "else:\n"
+    "    sys.exit(vault_lock.main(['run', sys.argv[3], '--', 'true']))\n"
+)
+env_nohome = {k: val for k, val in os.environ.items() if k != "HOME"}
+r = subprocess.run([sys.executable, "-c", NOHOME, str(HOOKS), "locked", str(v)], env=env_nohome,
+                   capture_output=True, text=True, timeout=30)
+check(r.stdout.strip() == "OSError", "locked() raises OSError when the home directory cannot be found",
+      f"{r.stdout!r} {r.stderr!r}")
+r = subprocess.run([sys.executable, "-c", NOHOME, str(HOOKS), "run", str(v)], env=env_nohome,
+                   capture_output=True, text=True, timeout=30)
+check(r.returncode == 74, "run exits 74 when the home directory cannot be found", f"{r.returncode} {r.stderr!r}")
+r = subprocess.run([sys.executable, "-c", NOHOME, str(HOOKS), "locked", str(v)], env=dict(env_nohome, HOME="relative/home"),
+                   capture_output=True, text=True, timeout=30)
+check(r.stdout.strip() == "OSError", "locked() raises OSError when HOME is not absolute", f"{r.stdout!r} {r.stderr!r}")
+
 section("Holder identity")
 with vault_lock.locked(v, who="line1\nline2\x00\x1b[31m" + "x" * 200):
     raw = path.read_bytes().decode()

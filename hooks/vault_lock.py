@@ -47,6 +47,7 @@ so nothing detached keeps the flock after the holder lets go.
 from __future__ import annotations
 
 import argparse
+import errno
 import fcntl
 import json
 import math
@@ -120,7 +121,13 @@ def parse_wait(text: object, default: float | None) -> float | None:
 
 def lock_path(vault: Path) -> tuple[Path, tuple[int, int]]:
     st = os.stat(vault)
-    return (Path.home() / ".local" / "state" / "dev-workbook" / "locks"
+    try:
+        home = Path.home()
+    except (RuntimeError, KeyError) as exc:     # no HOME and no passwd entry: callers handle OSError
+        raise OSError(errno.ENOENT, f"cannot determine the home directory: {exc}") from exc
+    if not home.is_absolute():
+        raise OSError(errno.ENOENT, f"the home directory is not absolute: {home}")
+    return (home / ".local" / "state" / "dev-workbook" / "locks"
             / f"vault-{st.st_dev}-{st.st_ino}.lock"), (st.st_dev, st.st_ino)
 
 
