@@ -178,6 +178,114 @@ assert_eq 1 "$(unpushed_ct "$v")" 'an unpushed secret-shaped file: nothing pushe
 assert_contains "$HOOK_OUT" 'look like secrets' 'an unpushed secret-shaped file: reported'
 
 
+section 'The pull: fetched with no lock, fast-forwarded under the vault lock'
+
+# remote_ahead <name> — a vault whose remote has one commit it does not have; prints the vault path.
+remote_ahead() {
+  local name="$1" v other
+  v="$(build_vault "$name")"
+  other="$TEST_TMP/$name.other"
+  git clone -q "$TEST_TMP/$name.remote.git" "$other"
+  gitq "$other" config user.email t@example.invalid
+  gitq "$other" config user.name T
+  printf '# remote\n' > "$other/Projects/Remote.md"
+  gitq "$other" add -A && gitq "$other" commit -qm 'remote work' && gitq "$other" push -q origin main
+  printf '%s' "$v"
+}
+
+v="$(remote_ahead pull-ahead)"
+run_hook vault-pull.sh "$v"
+assert_eq 0 "$HOOK_RC" 'remote ahead: exit 0'
+assert_contains "$HOOK_OUT" "Vault pulled to latest ($(gitq "$v" rev-parse --short HEAD))" 'remote ahead: reported as pulled'
+assert_eq "$(gitq "$v" rev-parse origin/main)" "$(gitq "$v" rev-parse HEAD)" 'remote ahead: HEAD is the remote commit'
+assert_file_exists "$v/Projects/Remote.md" 'remote ahead: the working tree has the new note'
+
+# With the lock held elsewhere the fetch still happens, the merge does not, and the hook says so.
+v="$(remote_ahead pull-busy)"
+head_before="$(gitq "$v" rev-parse HEAD)"
+hold_vault_lock "$v"
+started=$SECONDS
+run_hook vault-pull.sh "$v"
+elapsed=$((SECONDS - started))
+release_vault_lock
+assert_eq 0 "$HOOK_RC" 'lock held: exit 0'
+assert_contains "$HOOK_OUT" 'Vault fetched but not updated: another process holds the vault lock; the next session start updates it.' 'lock held: the busy line is in the context'
+assert_not_contains "$HOOK_OUT" 'pulled to latest' 'lock held: not reported as pulled'
+assert_eq 1 "$([ "$head_before" != "$(gitq "$v" rev-parse origin/main)" ] && echo 1 || echo 0)" 'lock held: the remote commit was fetched'
+assert_eq "$head_before" "$(gitq "$v" rev-parse HEAD)" 'lock held: HEAD did not move'
+assert_file_absent "$v/Projects/Remote.md" 'lock held: the working tree did not move'
+assert_eq 1 "$([ "$elapsed" -lt 20 ] && echo 1 || echo 0)" "lock held: the hook finished inside its 20 s timeout (${elapsed}s)"
+rm -f "$v/Projects/.dev-workbook-version"   # the first start's version record would otherwise be committed as a leftover
+run_hook vault-pull.sh "$v"
+assert_contains "$HOOK_OUT" 'Vault pulled to latest' 'the next start, lock free, updates it'
+
+# Without Python the lock wrapper cannot run: the fast-forward still happens, unlocked.
+nopy="$TEST_TMP/nopy-bin"
+mkdir -p "$nopy"
+for c in bash sh env git cat date sed tr head mkdir rm mktemp sleep kill find grep dirname pkill wc printf uname basename awk cut sort ls; do
+  p="$(command -v "$c" 2>/dev/null)" && [ -x "$p" ] && ln -sf "$p" "$nopy/$c"
+done
+v="$(remote_ahead pull-nopy)"
+HOOK_OUT="$(env -i PATH="$nopy" HOME="$TEST_TMP/home.$$" DEVWB_VAULT="$v" "$nopy/bash" "$HOOKS/vault-pull.sh" 2>&1)"
+assert_eq "$(gitq "$v" rev-parse origin/main)" "$(gitq "$v" rev-parse HEAD)" 'Python off PATH: the fast-forward still happens'
+
+# The merge phase closes the lock descriptor before git runs, so what git starts never holds the flock.
+v="$(remote_ahead pull-leak)"
+hooks_dir="$TEST_TMP/pull-leak.githooks"
+mkdir -p "$hooks_dir"
+cat > "$hooks_dir/post-merge" <<EOF
+#!/usr/bin/env python3
+import os, sys
+sys.path.insert(0, "$HOOKS")
+import vault_lock
+from pathlib import Path
+lock = os.stat(vault_lock.lock_path(Path(os.getcwd()))[0])
+leaked = []
+for name in os.listdir("/dev/fd"):
+    try:
+        st = os.fstat(int(name))
+    except (OSError, ValueError):
+        continue
+    if (st.st_dev, st.st_ino) == (lock.st_dev, lock.st_ino):
+        leaked.append(name)
+with open("$TEST_TMP/pull-leak.record", "w") as f:
+    f.write("env=%s fds=%s\n" % (os.environ.get("DEVWB_VAULT_LOCK_HELD", "unset"), ",".join(leaked) or "none"))
+EOF
+chmod +x "$hooks_dir/post-merge"
+gitq "$v" config core.hooksPath "$hooks_dir"
+run_hook vault-pull.sh "$v"
+assert_eq "$(gitq "$v" rev-parse origin/main)" "$(gitq "$v" rev-parse HEAD)" 'post-merge fixture: the merge moved HEAD'
+assert_eq 'env=unset fds=none' "$(cat "$TEST_TMP/pull-leak.record" 2>/dev/null)" 'a process the merge starts has neither the lock variable nor the lock descriptor'
+
+# No upstream (or a detached HEAD): said so before any network step.
+v="$(remote_ahead pull-noupstream)"
+gitq "$v" config --unset branch.main.remote
+gitq "$v" config --unset branch.main.merge
+head_before="$(gitq "$v" rev-parse HEAD)"
+run_hook vault-pull.sh "$v"
+assert_contains "$HOOK_OUT" 'Vault pull skipped: the vault branch has no upstream; working from local state.' 'no upstream: its own line'
+assert_not_contains "$HOOK_OUT" 'pull failed' 'no upstream: not reported as a failed pull'
+assert_eq "$head_before" "$(gitq "$v" rev-parse origin/main)" 'no upstream: nothing was fetched'
+v="$(remote_ahead pull-detached)"
+head_before="$(gitq "$v" rev-parse HEAD)"
+gitq "$v" checkout -q --detach
+run_hook vault-pull.sh "$v"
+assert_contains "$HOOK_OUT" 'has no upstream' 'detached HEAD: the same line'
+assert_eq "$head_before" "$(gitq "$v" rev-parse origin/main)" 'detached HEAD: nothing was fetched'
+
+# A fetch that fails keeps today's line.
+v="$(build_vault pull-fetchfail)"
+gitq "$v" remote set-url origin "$TEST_TMP/no-such-remote.git"
+run_hook vault-pull.sh "$v"
+assert_contains "$HOOK_OUT" 'Vault pull failed (offline, no remote, or non-fast-forward); working from local state.' 'a failed fetch: the pull-failed line'
+
+# A diverged branch is refused by the fast-forward.
+v="$(remote_ahead pull-diverged)"
+printf 'local\n' >> "$v/Projects/Note.md"
+gitq "$v" commit -qam 'local work'
+run_hook vault-pull.sh "$v"
+assert_not_contains "$HOOK_OUT" 'pulled to latest' 'diverged: not reported as pulled'
+
 section 'Unmanaged folders'
 
 # Another machine widens the list and pushes it: after the pull, this machine says so and does not
