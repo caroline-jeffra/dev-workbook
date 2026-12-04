@@ -389,6 +389,17 @@ assert_contains "$HOOK_OUT" 'another process holds the vault lock' 'lock held el
 assert_eq 1 "$(printf '%s\n' "$HOOK_OUT" | grep -c .)" 'lock held elsewhere: and only one line'
 assert_contains "$(cat "$v/.git/dev-workbook-warnings" 2>/dev/null)" 'vault lock' 'lock held elsewhere: the line is relayed to the next start'
 assert_eq "$(gitq "$v" rev-parse origin/main)" "$(gitq "$v" rev-parse HEAD)" 'lock held elsewhere: nothing pushed either'
+# A busy lock still lets an earlier session's unpushed commit go: the push needs no lock.
+v2="$(build_vault locked-stranded)"
+printf '# old\n' > "$v2/Projects/old.md"
+gitq "$v2" add Projects/old.md
+gitq "$v2" commit -qm 'vault: session updates'
+printf '# new\n' > "$v2/Projects/new.md"
+hold_vault_lock "$v2"
+DEVWB_COMMIT_LOCK_WAIT=0.3 run_hook vault-push.sh "$v2"
+release_vault_lock
+assert_not_contains "$(tracked "$v2")" 'Projects/new.md' 'lock held elsewhere: the new change is not committed'
+assert_eq "$(gitq "$v2" rev-parse origin/main)" "$(gitq "$v2" rev-parse HEAD)" 'lock held elsewhere: an earlier unpushed commit is still pushed'
 run_hook vault-push.sh "$v"
 assert_contains "$(tracked "$v")" 'Projects/locked.md' 'the next unlocked run commits'
 assert_eq "$(gitq "$v" rev-parse origin/main)" "$(gitq "$v" rev-parse HEAD)" 'and pushes'
@@ -513,6 +524,17 @@ printf '# new\n' > "$v/Projects/shim.md"
 printf '#!/bin/sh\nexec /usr/bin/false\n' > "$shim/python3"
 HOOK_OUT="$(env -i PATH="$shim" HOME="$TEST_TMP/home.$$" DEVWB_VAULT="$v" "$shim/bash" "$HOOKS/vault-push.sh" 2>&1)"
 assert_contains "$(tracked "$v")" 'Projects/shim.md' 'python failing at start: the commit still happens'
+# no Python at all: the commit runs unlocked, and one line says so
+v="$(build_vault wrapper-no-python)"
+printf '# new\n' > "$v/Projects/shim.md"
+rm -f "$shim/python3" "$shim/python"
+HOOK_OUT="$(env -i PATH="$shim" HOME="$TEST_TMP/home.$$" DEVWB_VAULT="$v" "$shim/bash" "$HOOKS/vault-push.sh" 2>&1)"
+assert_contains "$(tracked "$v")" 'Projects/shim.md' 'no python: the commit still happens'
+assert_eq 1 "$(printf '%s\n' "$HOOK_OUT" | grep -c 'lock was unavailable')" 'no python: one line says the lock was unavailable'
+# a commit step killed by a signal is not rerun without the lock
+shim_run wrapper-signal 'exit 143'
+assert_not_contains "$(tracked "$v")" 'Projects/shim.md' 'a signal-killed commit step: no unlocked rerun'
+assert_eq 1 "$(printf '%s\n' "$HOOK_OUT" | grep -c 'commit step was stopped')" 'a signal-killed commit step: one line says so'
 # a declined commit phase under a working wrapper does not push
 v="$(build_vault wrapper-declined)"
 gitq "$v" checkout -q --detach

@@ -268,13 +268,15 @@ wait_or_default() {
 
 # run_locked <vault> <seconds> <who> <command…> — run a command holding the vault lock
 # (vault_lock.py), waiting up to <seconds> for it. Returns 75 when the lock stayed busy, else the
-# command's own status; a status the command cannot have produced (74, 126, 127, 1, 2: the wrapper
-# failed) is the caller's to treat as "no lock". Without Python the command runs unlocked: every writer that takes the lock
-# is Python, so none can be running.
+# command's own status, with a signal death as 128+N; a status the command cannot have produced
+# (74, 126, 127, 1, 2: the wrapper failed) is the caller's to treat as "no lock". Without Python or
+# without vault_lock.py it runs nothing and returns 74, so the caller says it goes unlocked: every
+# writer that takes the lock is Python, so none can be running. vault_lock.py is the one beside this
+# lib.sh, never another install's.
 run_locked() {
   local vault="$1" secs="$2" who="$3" py script
   shift 3
-  script="${CLAUDE_PLUGIN_ROOT:-${PLUGIN_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/..}}/hooks/vault_lock.py"
+  script="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/vault_lock.py"
   if [ -f "$script" ]; then
     for py in python3 python; do
       if command -v "$py" >/dev/null 2>&1; then
@@ -283,7 +285,7 @@ run_locked() {
       fi
     done
   fi
-  "$@"
+  return 74
 }
 
 # ---------------------------------------------------------------- session-end lock

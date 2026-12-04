@@ -516,6 +516,18 @@ check(git(v, "log", "-1", "--format=%B") == f"vault: session updates {__import__
 check("not committing" in r.stdout, "the hook's report is passed on", r.stdout)
 r = run(v, pay(learned=["committed"]), "--commit")
 check(r.stdout.strip().splitlines()[-1] == "commit=none pushed=yes", "with nothing to commit: commit=none", r.stdout)
+# A maintain that skips (here: a busy vault lock) is passed on, not swallowed.
+sys.path.insert(0, str(ROOT / "scripts"))
+import workspace_closeout as wco  # noqa: E402
+
+real_main = wco.vault_maintain.main
+wco.vault_maintain.main = lambda argv: print("vault-maintain: warning: skipped, the vault is busy") or 0
+try:
+    said = wco.commit(git_vault("commit-warned"), {"background": "no", "sync": "self"}, False)
+finally:
+    wco.vault_maintain.main = real_main
+check(said[0] == "vault-maintain: warning: skipped, the vault is busy" and said[-1].startswith("commit="),
+      "a maintain warning before the commit is passed on", str(said))
 r = run(git_vault("commit-local", remote=False), pay(), "--commit")
 check(r.stdout.strip().splitlines()[-1].endswith("commit=" + git(TMP / "commit-local", "rev-parse", "--short", "HEAD") + " pushed=no-remote"),
       "a vault with no remote: pushed=no-remote", r.stdout)

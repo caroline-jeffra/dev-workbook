@@ -495,16 +495,20 @@ def commit(vault: Path, out: dict[str, str], changed: bool) -> list[str]:
         return ["commit=none background=yes"]
     if out["sync"] != "self":
         return [f"commit=none sync={out['sync']}"]
-    with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+    said = io.StringIO()
+    with contextlib.redirect_stdout(said), contextlib.redirect_stderr(io.StringIO()):
         try:
             vault_maintain.main([str(vault)])
         except Exception:  # noqa: BLE001 — the commit goes ahead on whatever maintain managed
             pass
+    # A maintain that skipped (a busy vault lock, its time budget) says so: pass that on, since the
+    # commit below goes ahead on whatever indexes it left.
+    warned = [ln for ln in said.getvalue().splitlines() if ln.startswith("vault-maintain: warning: ")]
     before = head_of(vault)
     lines = []
     try:
-        # Under a lock this process holds or inherited (the app's), the hook's commit phase takes it
-        # by descriptor instead of waiting for its own parent.
+        # Under a lock this process inherited (the app's), the hook's commit phase takes it by
+        # descriptor instead of waiting for its own parent; otherwise it takes the lock itself.
         env, fds = vault_lock.child_args(vault, {**os.environ, "DEVWB_VAULT": str(vault), "DEVWB_NO_RELAY": "1"})
         r = subprocess.run(["bash", str(HOOKS / "vault-push.sh")], capture_output=True, text=True, timeout=120,
                            env=env, pass_fds=fds)
@@ -520,7 +524,7 @@ def commit(vault: Path, out: dict[str, str], changed: bool) -> list[str]:
         pushed = "no"
     else:
         pushed = "yes" if wc.git(str(vault), "rev-list", "--count", "@{u}..HEAD") == "0" else "no"
-    return [*lines, f"commit={sha or ('failed' if changed else 'none')} pushed={pushed}"]
+    return [*warned, *lines, f"commit={sha or ('failed' if changed else 'none')} pushed={pushed}"]
 
 
 # --- the command -----------------------------------------------------------------------------
