@@ -22,6 +22,11 @@
                                                  check topic workspaces' health and print one JSON
                                                  object: lint findings, WorkspaceIndex rows against
                                                  folders, stale generated indexes (read-only)
+    dev-workbook split [--vault P] --workspace Projects/<Name>
+                                                 find groups of notes in a topic workspace that link
+                                                 mostly to each other and could be split off into a
+                                                 workspace of their own; prints one JSON object
+                                                 (read-only)
     dev-workbook qualify [--vault P] [--dry-run] qualify ambiguous wikilinks
     dev-workbook context [--vault P] [--repo PATH]
                                                  print one key=value line: vault, code root, which
@@ -245,6 +250,9 @@ def main(argv: list[str]) -> int:
     if cmd == "scan":
         import workspace_scan
         return workspace_scan.main(args)
+    if cmd == "split":
+        import workspace_split
+        return workspace_split.main(args)
     if cmd == "qualify":
         import qualify_links
         return qualify_links.main(args)
