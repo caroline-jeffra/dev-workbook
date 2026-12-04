@@ -24,6 +24,7 @@ DEVWB_LOCK_WAIT is set it also caps every other wait below):
     maintain (skips with a warning)                                20 s
     spool apply (session start: 3 s, capped by the hook; end)      3 s / 10 s
     the commit phase of vault-push.sh (end / start leftovers)      10 s / 3 s
+    the fast-forward of vault-pull.sh (session start, skips)       3 s, capped by the hook
 
 Lock order: the session-end lock, then this one. Nothing takes the session-end lock while holding
 this one.
@@ -40,7 +41,7 @@ file. A process that has the variable but not the descriptor waits as normal; th
 set in a holder's own environment.
 
 The descriptor is for the holder's direct child only. A child that starts long-lived processes (git
-and what it spawns, ssh) closes it first, as `vault-push.sh` does at the start of both its phases,
+and what it spawns, ssh) closes it first, as `vault-push.sh` does at the start of both its phases and `vault-pull.sh merge` does,
 so nothing detached keeps the flock after the holder lets go.
 """
 
