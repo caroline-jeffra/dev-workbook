@@ -33,6 +33,12 @@
 
 set -u
 
+# Only the phases below exist; any other argument is a caller's mistake, not a case to fail open on.
+case "${1-}" in
+  ''|commit|push) ;;
+  *) echo "usage: vault-push.sh [commit|push]" >&2; exit 2 ;;
+esac
+
 # Vault resolution is shared by every hook: env var, the dev-workbook config file, the legacy
 # ~/.claude file, then the default. See lib.sh.
 # shellcheck source=hooks/lib.sh

@@ -429,6 +429,15 @@ rc=$?
 release_vault_lock
 assert_eq 0 "$rc" 'the commit phase run directly does not take the lock itself, and never exits 75'
 
+# An unknown argument is rejected, and nothing is committed.
+v="$(build_vault bogus-arg)"
+printf '# new\n' > "$v/Projects/bogus.md"
+before="$(commit_ct "$v")"
+err="$(HOME="$TEST_TMP/home.$$" DEVWB_VAULT="$v" bash "$HOOKS/vault-push.sh" bogus 2>&1 >/dev/null)"
+assert_eq 2 "$?" 'an unknown argument: exit 2'
+assert_eq 'usage: vault-push.sh [commit|push]' "$err" 'an unknown argument: the usage line on stderr'
+assert_eq "$before" "$(commit_ct "$v")" 'an unknown argument: nothing committed'
+
 # A push stranded by an earlier session is still retried on a clean tree.
 v="$(build_vault retry)"
 printf 'again\n' >> "$v/Projects/Note.md"; gitq "$v" commit -qam 'vault: session updates 2026-01-01'
