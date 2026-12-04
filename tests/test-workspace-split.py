@@ -84,6 +84,7 @@ INDEX = """# Workspace Index
 | [[Projects/Weak/Overview]] | A loosely attached group |
 | [[Projects/Edge/Overview]] | Edge cases |
 | [[Projects/Empty0/Overview]] | No notes |
+| [[Projects/Lopsided/Overview]] | Two unequal halves |
 """
 
 
@@ -164,7 +165,10 @@ def make_vault(root: Path) -> Path:
     write(v / "Profiles" / "Style.md", "# Style\n")
     make_workspace(v, "Edge", {
         "Notes/E1.md": "# E1\n\n[[E2]] [[Release 2.1]] [[Sketch.excalidraw]] <!-- [[E3]] -->\n",
-        "Notes/E2.md": "# E2\n\n[[E1]] [[Release 2.1]] [[diagram.pdf]] [[Profiles/Style]]\n",
+        "Notes/E2.md": "# E2\n\n[[E1]] [[Release 2.1]] [[diagram.pdf]] [[Profiles/Style]] [[Profiles/Style|again]]\n",
+        "Notes/E4.md": "# E4\n\n![[Release 2.1]] ![[photo.png]]\n",
+        "Notes/Zero​Width.md": "# Zero\n\n[[E1]] [[E2]]\n",
+        "Notes/Back\\slash.md": "# Back\n\n[[E1]] [[E2]]\n",
         "Notes/Release 2.1.md": "# Release\n\nno links out\n",
         "Notes/E3.md": "# E3\n\nonly a comment links here\n",
         "Notes/Sketch.excalidraw.md": "# Sketch\n\n[[E1]]\n",
@@ -175,6 +179,13 @@ def make_vault(root: Path) -> Path:
         "Brief.md": "# Brief\n\n[[E3]] [[E2]]\n",
     }, {"folders": {"log": "Journé"}, "root_notes": ["Brief.md"]})
     (v / "Projects" / "Edge" / "Mirror").symlink_to(v / "Projects" / "Edge" / "Notes")
+    # Lopsided: two halves of four joined by one link. L (sorting first) is a triangle with a tail,
+    # cohesion 5 / 6; M is a clique, cohesion 6 / 7: both pass, and the split is reported as M.
+    make_workspace(v, "Lopsided")
+    lop = {"L1": ["L2", "L3"], "L2": ["L3", "L4"], "L3": ["L4"], "L4": ["M1"]}
+    lop.update({f"M{i}": [f"M{j}" for j in range(i + 1, 5)] for i in range(1, 5)})
+    for n, outs in lop.items():
+        write(v / "Projects" / "Lopsided" / "Notes" / f"{n}.md", f"# {n}\n\n" + " ".join(f"[[{o}]]" for o in outs) + "\n")
     return v
 
 
@@ -275,18 +286,23 @@ try:
     # -----------------------------------------------------------------------------------------
     section("Edge cases")
     ed = split(v, "Edge")
-    check(ed["notes"] == 5 and ed["links"] == 4, "logs in a lower-case or renamed NFD folder, legacy and configured "
-          "root notes, a control-character path and a symlinked folder's copies are not nodes", str(ed))
-    check(ed["skipped"] == 1, "a path with a control character is counted as skipped", str(ed["skipped"]))
+    check(ed["notes"] == 6 and ed["links"] == 5, "logs in a lower-case or renamed NFD folder, legacy and configured "
+          "root notes, paths the tools cannot take and a symlinked folder's copies are not nodes", str(ed))
+    check(ed["skipped"] == 3, "paths with a control character, a zero-width character or a backslash are counted "
+          "as skipped", str(ed["skipped"]))
     check(ed["dropped"] == {"excluded": 0, "other_workspace": 1, "ambiguous": 0, "broken": 0},
           "a symlinked folder makes no link ambiguous, an attachment is not counted, an unmanaged note is "
-          "outside the workspace", str(ed["dropped"]))
+          "outside the workspace, and a note linked twice from one note counts once", str(ed["dropped"]))
     check(ed["unlinked"]["paths"] == ["Projects/Edge/Notes/E3.md"], "a link inside an HTML comment adds no edge",
           str(ed["unlinked"]))
     g = ws_split.build(v, v / "Projects" / "Edge")
-    check(sum(1 for e in g["edges"] if any(x.endswith("Release 2.1") for x in e)) == 2,
-          "links to a dotted note name ([[Release 2.1]]) are edges",
+    check(sum(1 for e in g["edges"] if any(x.endswith("Release 2.1") for x in e)) == 3,
+          "links and embeds to a dotted note name ([[Release 2.1]], ![[Release 2.1]]) are edges",
           str(sorted(g["edges"])))
+    lp = split(v, "Lopsided")
+    check([paths_of(c) for c in lp["candidates"]] == [{f"Projects/Lopsided/Notes/M{i}.md" for i in range(1, 5)}]
+          and lp["weaker"] == [], "of two mirror halves that both pass, the more cohesive one is reported",
+          str(lp["candidates"]))
     check(any("Sketch.excalidraw" in x for e in g["edges"] for x in e), "a drawing is a node with edges")
     em = split(v, "Empty0")
     check(em["notes"] == 0 and em["links"] == 0 and em["candidates"] == em["weaker"] == []
@@ -301,6 +317,8 @@ try:
     _, _, ran = ws_split.consensus(6, edges)
     ws_split.BUDGET = saved
     check(ran == 1, "runs stop early when the time budget is spent, and say how many ran", str(ran))
+    _, _, ran = ws_split.consensus(6, edges, deadline=0.0)
+    check(ran == 1, "a deadline set by the caller, who has already spent time reading the vault, is kept", str(ran))
     r = cli("split", "--workspace", "Projects/Mixed", vault=tmp / "no-such-vault")
     check(r.returncode == 2 and r.stderr.startswith("dev-workbook split:") and "no-such-vault" not in r.stderr,
           "a missing vault is one `dev-workbook split:` line without its path, exit 2", r.stderr)
