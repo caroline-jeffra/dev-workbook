@@ -41,10 +41,15 @@ command -v git >/dev/null 2>&1 || { [ "$phase" = merge ] && exit 3; exit 0; }
 
 # The merge phase, run only by this hook itself through run_locked (see the pull below): close the
 # inherited lock descriptor before git runs, so a detached `git gc --auto` cannot keep the flock.
+# Its argument is the fetched commit (a full hash), so the fast-forward does not depend on a
+# remote-tracking ref the fetch may not have updated (a narrowed refspec, a URL remote).
 # Exits 0 when the vault fast-forwarded or was already up to date, 3 when git refused or failed.
 if [ "$phase" = merge ]; then
   release_lock_fd
-  git -C "$VAULT" merge --ff-only '@{upstream}' >/dev/null 2>&1 && exit 0
+  case "${2-}" in
+    ''|*[!0-9a-f]*) exit 3 ;;
+  esac
+  git -C "$VAULT" merge --ff-only "$2" >/dev/null 2>&1 && exit 0
   exit 3
 fi
 
@@ -89,6 +94,8 @@ lock_wait() {
 # MERGE_SECS the fast-forward itself is given before the 19-second mark. Prints nothing when that
 # time is already gone: a fast-forward cannot be cut short safely (a killed checkout leaves the
 # working tree half-updated), so it is skipped rather than started late.
+# MERGE_SECS is assumed, not enforced: a checkout that downloads (a Git LFS smudge filter) or runs a
+# slow post-merge hook can take longer, holding the lock until it ends.
 MERGE_SECS=3
 merge_wait() {
   local n=$(( ${DEVWB_PULL_DEADLINE:-19} - SECONDS - MERGE_SECS ))
@@ -166,11 +173,14 @@ if [ -n "$branch" ]; then
   remote="$(git -C "$VAULT" config --get "branch.${branch}.remote" 2>/dev/null)"
   merge_ref="$(git -C "$VAULT" config --get "branch.${branch}.merge" 2>/dev/null)"
 fi
+behind=""
 failed="Vault pull failed (offline, no remote, or non-fast-forward); working from local state."
 if [ -z "$remote" ] || [ -z "$merge_ref" ]; then
   # A detached HEAD or a branch with no upstream: found before any network step.
   status="Vault pull skipped: the vault branch has no upstream; working from local state."
-elif ! net_git "$(left)" -C "$VAULT" fetch "$remote" >/dev/null 2>&1; then
+elif ! net_git "$(left)" -C "$VAULT" fetch "$remote" "$merge_ref" >/dev/null 2>&1 \
+  || ! target="$(git -C "$VAULT" rev-parse -q --verify 'FETCH_HEAD^{commit}' 2>/dev/null)"; then
+  # The upstream branch is fetched by name, as `git pull` did, and its commit read from FETCH_HEAD.
   status="$failed"
 else
   # The merge phase exits 0 (fast-forwarded or up to date) or 3 (git refused), so any other status is
@@ -181,11 +191,11 @@ else
   if [ -z "$mw" ]; then
     rc=124      # out of time: the fast-forward is not started
   else
-    run_locked "$VAULT" "$mw" vault-pull bash "$0" merge
+    run_locked "$VAULT" "$mw" vault-pull bash "$0" merge "$target"
     rc=$?
     case "$rc" in
       0|3|75|12[89]|1[3-9][0-9]|2[0-9][0-9]) ;;
-      *) bash "$0" merge; rc=$? ;;
+      *) bash "$0" merge "$target"; rc=$? ;;
     esac
   fi
   case "$rc" in
@@ -197,12 +207,15 @@ else
       status="Vault fetched but not updated: another process holds the vault lock; the next session start updates it."
       ;;
     124)
-      status="Vault fetched but not updated: the fetch left no time to fast-forward; the next session start updates it."
+      status="Vault fetched but not updated: the session start ran out of time before the fast-forward; the next session start updates it."
       ;;
     *)
-      status="$failed"
+      status="Vault fetched but the fast-forward was refused or stopped (local changes or a diverged branch); working from local state."
       ;;
   esac
+  # The working tree is behind what was fetched: the version record other machines wrote is not in it
+  # yet, so the claim below would compare against a stale one (and write it); skip it this time.
+  [ "$rc" = 0 ] || behind=1
 fi
 
 # --- Merge in notes from background sessions that have ended ---------------------
@@ -226,7 +239,8 @@ if [ -n "$names" ]; then
 fi
 
 # After the pull, so the comparison is against the version other machines recorded.
-stale="$(claim_version)"
+stale=""
+[ -n "$behind" ] || stale="$(claim_version)"
 [ -n "$locked" ] && release_end_lock "$VAULT"
 
 emit_context "${relayed:+$relayed }${leftover:+$leftover }${stranded:+$stranded }${status}${spooled:+ $spooled}${stale:+ $stale}${pending:+ $pending}"
