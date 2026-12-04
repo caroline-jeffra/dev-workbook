@@ -683,6 +683,8 @@ check(fs is not None and fs["inputSchema"]["required"] == ["workspace"]
       and "workspace" in fs["inputSchema"]["properties"], "find_splits is listed with `workspace` required", str(fs))
 check("create_workspace" in fs["description"] and "rename_note" in fs["description"] and "PascalCase" in fs["description"]
       and "outside_links" in fs["description"], "its description tells the model how to propose and move")
+check("weaker" in fs["description"] and "less clear-cut" in fs["description"] and "cohesion" in fs["description"],
+      "and to present `weaker` groups as less clear-cut, with their cohesion")
 out = payload(r[2])
 check(not r[2]["result"]["isError"] and out["workspace"] == "Projects/Kitchen" and out["notes"] == 3
       and "candidates" in out, "it returns the CLI's JSON", text(r[2])[:300])
