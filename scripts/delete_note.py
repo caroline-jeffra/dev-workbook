@@ -136,7 +136,7 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     vault = vault.resolve()
     try:
-        with vault_lock.locked(vault):
+        with vault_lock.locked(vault, who="delete"):
             title, history = delete(vault, a.path, a.dry_run)
     except (ValueError, vault_lock.Busy, OSError, subprocess.SubprocessError) as exc:
         print(f"delete_note: {' '.join(str(exc).split())}", file=sys.stderr)

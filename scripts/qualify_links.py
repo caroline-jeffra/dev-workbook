@@ -22,24 +22,21 @@ What it does, for every note inside a workspace (a folder with `.vault-config.js
     `Archived/` are left alone. A link with no candidate, or several, in its own workspace is
     reported and left alone — that one needs a person.
 
-Concurrent callers share rename_note.py's lock, so a rename and a qualify never interleave.
+Concurrent callers share the vault lock (hooks/vault_lock.py), so a rename and a qualify never interleave.
 """
 
 from __future__ import annotations
 
 import argparse
-import fcntl
-import hashlib
-import os
 import re
 import sys
-import tempfile
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE.parent / "hooks"))
 
+import vault_lock  # noqa: E402
 from dev_workbook_paths import resolve_vault  # noqa: E402
 from vault_maintain import WIKILINK, VaultNames, find_workspaces, shortest_ref, write_atomic  # noqa: E402
 
@@ -136,13 +133,12 @@ def main(argv: list[str] | None = None) -> int:
         print(f"qualify_links: vault not found: {vault}", file=sys.stderr)
         return 2
     vault = vault.resolve()
-    key = hashlib.sha1(str(vault).encode()).hexdigest()[:12]
-    # O_NOFOLLOW and no truncation: a planted symlink must not turn opening the lock into a write.
-    fd = os.open(Path(tempfile.gettempdir()) / f"dev-workbook-rename-{key}.lock",
-                 os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW, 0o600)
-    with os.fdopen(fd, "w") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        links, files, unresolved = qualify(vault, a.dry_run)
+    try:
+        with vault_lock.locked(vault, who="qualify-links"):
+            links, files, unresolved = qualify(vault, a.dry_run)
+    except (vault_lock.Busy, OSError) as exc:
+        print(f"qualify_links: {' '.join(str(exc).split())}", file=sys.stderr)
+        return 1
     for line in unresolved:
         print(f"unresolved: {line} — no single note of that name in this workspace")
     verb = "would qualify" if a.dry_run else "qualified"

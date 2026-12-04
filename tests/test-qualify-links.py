@@ -6,8 +6,11 @@
 
 from __future__ import annotations
 
+import atexit
 import json
+import os
 import shutil
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -15,6 +18,10 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 
 import qualify_links as ql  # noqa: E402
+
+_HOME = tempfile.mkdtemp(prefix="dev-workbook-home.")   # a private home: the vault lock file lives under it
+os.environ["HOME"] = _HOME
+atexit.register(shutil.rmtree, _HOME, True)
 
 PASS = 0
 FAIL: list[str] = []
@@ -107,6 +114,14 @@ try:
     section("CLI")
     rc = ql.main(["--vault", str(tmp / "nowhere")])
     check(rc == 2, "a missing vault exits 2", str(rc))
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "hooks"))
+    import vault_lock  # noqa: E402
+    before = (a / "ProgressLog.md").read_text() if (a / "ProgressLog.md").exists() else ""
+    with vault_lock.locked(v.resolve()):
+        r = subprocess.run([sys.executable, str(Path(__file__).resolve().parent.parent / "scripts" / "qualify_links.py"),
+                            "--vault", str(v)], env={**os.environ, "DEVWB_LOCK_WAIT": "0.3"},
+                           capture_output=True, text=True, timeout=30)
+    check(r.returncode == 1 and "vault busy" in r.stderr, "a qualify under the vault lock refuses as busy", f"{r.returncode} {r.stderr!r}")
 finally:
     shutil.rmtree(tmp, ignore_errors=True)
 

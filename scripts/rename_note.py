@@ -27,7 +27,7 @@ Every rewritten link uses the shortest path that names the moved note and no oth
 new name is unique, `[[Alpha/Log/2026-10-01]]` when it is not.
 
 The file is moved with `git mv` when git tracks it, a plain move otherwise. Concurrent callers
-are serialised with a lock (vault_lock.py, shared with delete_note.py), so parallel runs never interleave read-modify-write on one note.
+are serialised with the vault lock (hooks/vault_lock.py, shared with every vault writer), so parallel runs never interleave read-modify-write on one note.
 Fails closed: a missing source or an existing target changes nothing, and neither does a path that
 leaves the vault (absolute, `..`, a dot-directory, or through a symlink) — git stores symlinks, so
 one can arrive with a pull and must not turn a rename into a move out of, or into, the vault. The
@@ -45,8 +45,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "hooks"))
 
-import vault_settings  # noqa: E402
 import vault_lock  # noqa: E402
+import vault_settings  # noqa: E402
 from dev_workbook_paths import resolve_vault  # noqa: E402
 from vault_maintain import shortest_ref, suffix_counts, write_atomic  # noqa: E402
 
@@ -315,7 +315,7 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     vault = vault.resolve()
     try:
-        with vault_lock.locked(vault):
+        with vault_lock.locked(vault, who="rename"):
             links, files = rename(vault, a.old, a.new, a.dry_run)
     except (ValueError, vault_lock.Busy, OSError, subprocess.SubprocessError) as exc:
         print(f"rename_note: {' '.join(str(exc).split())}", file=sys.stderr)
