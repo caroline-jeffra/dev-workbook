@@ -288,6 +288,21 @@ run_locked() {
   return 74
 }
 
+# release_lock_fd — close the vault-lock descriptor this process inherited (DEVWB_VAULT_LOCK_HELD)
+# and forget the variable, so a long-lived process it starts (git gc --auto, fsmonitor, an ssh
+# ControlPersist master) never keeps the flock. The holder keeps its own copy. Only the digits of a
+# descriptor above 2 are ever used; bash 3.2 needs the eval to close a computed fd.
+release_lock_fd() {
+  local fd="${DEVWB_VAULT_LOCK_HELD-}"
+  unset DEVWB_VAULT_LOCK_HELD
+  case "$fd" in
+    ''|*[!0-9]*) return 0 ;;
+  esac
+  [ "$fd" -gt 2 ] 2>/dev/null || return 0
+  eval "exec $fd>&-" 2>/dev/null
+  return 0
+}
+
 # ---------------------------------------------------------------- session-end lock
 
 # The session-end work runs detached (see session-end.sh), so it can still be committing or

@@ -35,6 +35,15 @@ claim_version() {
 # Need git; if absent, stay silent.
 command -v git >/dev/null 2>&1 || exit 0
 
+# The merge phase, run only by this hook itself through run_locked (see the pull below): close the
+# inherited lock descriptor before git runs, so a detached `git gc --auto` cannot keep the flock.
+# Exits 0 when the vault fast-forwarded or was already up to date, 3 when git refused or failed.
+if [ "${1-}" = merge ]; then
+  release_lock_fd
+  git -C "$VAULT" merge --ff-only '@{upstream}' >/dev/null 2>&1 && exit 0
+  exit 3
+fi
+
 # Skip if the vault is not a git work tree (mirrors the skills' "skip if not a git repo"). A local
 # vault still gets its version claimed: a stale session on this machine is the same hazard.
 if ! git -C "$VAULT" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
@@ -130,11 +139,46 @@ if [ -n "$(git -C "$VAULT" log '@{upstream}..HEAD' --oneline 2>/dev/null)" ]; th
   fi
 fi
 
-if net_git "$(left)" -C "$VAULT" pull --ff-only >/dev/null 2>&1; then
-  short="$(git -C "$VAULT" rev-parse --short HEAD 2>/dev/null || echo unknown)"
-  status="Vault pulled to latest (${short})."
+# The pull is split so the network never holds the vault lock: fetch with no lock, then fast-forward
+# under it. A fast-forward rewrites working-tree files, and another process's write could otherwise
+# read a note just before it is replaced and write its stale copy back. Lock order: the session-end
+# lock above, then the vault lock.
+branch="$(git -C "$VAULT" symbolic-ref -q --short HEAD 2>/dev/null)"
+remote=""
+merge_ref=""
+if [ -n "$branch" ]; then
+  remote="$(git -C "$VAULT" config --get "branch.${branch}.remote" 2>/dev/null)"
+  merge_ref="$(git -C "$VAULT" config --get "branch.${branch}.merge" 2>/dev/null)"
+fi
+failed="Vault pull failed (offline, no remote, or non-fast-forward); working from local state."
+if [ -z "$remote" ] || [ -z "$merge_ref" ]; then
+  # A detached HEAD or a branch with no upstream: found before any network step.
+  status="Vault pull skipped: the vault branch has no upstream; working from local state."
+elif ! net_git "$(left)" -C "$VAULT" fetch "$remote" >/dev/null 2>&1; then
+  status="$failed"
 else
-  status="Vault pull failed (offline, no remote, or non-fast-forward); working from local state."
+  # The merge phase exits 0 (fast-forwarded or up to date) or 3 (git refused), so any other status is
+  # the wrapper's: 75 busy, a signal (128 and up) skips the merge, and anything else (74 without
+  # Python, 126, 127, 1, 2) means no lock was taken, so the phase runs unlocked as vault-push.sh does:
+  # every writer that takes the lock is Python.
+  run_locked "$VAULT" "$(lock_wait)" vault-pull bash "$0" merge
+  rc=$?
+  case "$rc" in
+    0|3|75|12[89]|1[3-9][0-9]|2[0-9][0-9]) ;;
+    *) bash "$0" merge; rc=$? ;;
+  esac
+  case "$rc" in
+    0)
+      short="$(git -C "$VAULT" rev-parse --short HEAD 2>/dev/null || echo unknown)"
+      status="Vault pulled to latest (${short})."
+      ;;
+    75)
+      status="Vault fetched but not updated: another process holds the vault lock; the next session start updates it."
+      ;;
+    *)
+      status="$failed"
+      ;;
+  esac
 fi
 
 # --- Merge in notes from background sessions that have ended ---------------------

@@ -98,18 +98,7 @@ push_if_safe() {
 
 # --- Phases ------------------------------------------------------------------
 
-# release_lock_fd — close the vault-lock descriptor this process inherited and forget the variable.
-# Only the digits of a descriptor above 2 are ever used; bash 3.2 needs the eval to close a computed fd.
-release_lock_fd() {
-  local fd="${DEVWB_VAULT_LOCK_HELD-}"
-  unset DEVWB_VAULT_LOCK_HELD
-  case "$fd" in
-    ''|*[!0-9]*) return 0 ;;
-  esac
-  [ "$fd" -gt 2 ] 2>/dev/null || return 0
-  eval "exec $fd>&-" 2>/dev/null
-  return 0
-}
+# release_lock_fd (lib.sh) closes the inherited vault-lock descriptor at the start of both phases.
 
 if [ "${1-}" = push ]; then
   release_lock_fd
