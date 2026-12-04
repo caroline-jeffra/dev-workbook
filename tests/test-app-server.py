@@ -651,9 +651,86 @@ r = session([INIT, call(1, "scan_workspace", workspace="Projects/Kitchen")],
             env={**vault_env(v), "DEVWB_APP_CLI": str(FAIL_STUB)})
 check(r[1]["result"]["isError"] and "scan exploded" in text(r[1]), "a CLI failure passes through as the tool error", text(r[1]))
 
-section("scan fix hints")
+section("find_splits")
+v = make_vault("splits")
+(v / "Projects" / "WorkspaceIndex.md").write_text(
+    (v / "Projects" / "WorkspaceIndex.md").read_text()
+    + "\n## Topic workspaces\n\n| Workspace | About |\n|---|---|\n| [[Projects/Kitchen/Overview]] | Kitchen |\n")
+wsd = v / "Projects" / "Kitchen"
+(wsd / "Notes").mkdir(parents=True)
+(wsd / ".vault-config.json").write_text(json.dumps({"project": "kitchen", "topics": {}}))
+(wsd / "Overview.md").write_text("# Kitchen\n")
+(wsd / "ProgressLog.md").write_text("# Kitchen progress\n")
+for n in ("Tiles", "Grout", "Sink"):
+    (wsd / "Notes" / f"{n}.md").write_text(f"# {n}\n\n" + " ".join(f"[[{o}]]" for o in ("Tiles", "Grout", "Sink") if o != n) + "\n")
+before = tree(v)
+SPLIT_STUB = TMP / "split-stub"
+SPLIT_STUB.write_text(f"""#!/bin/bash
+case "$1" in
+  start|end) exit 0 ;;
+  split) echo "$@" >> "$ARGS_LOG" ;;
+esac
+exec python3 "{ROOT / 'bin' / 'dev-workbook'}" "$@"
+""")
+SPLIT_STUB.chmod(0o755)
+split_log = TMP / "split.log"
+penv = {**vault_env(v), "DEVWB_APP_CLI": str(SPLIT_STUB), "ARGS_LOG": str(split_log)}
+r = session([INIT, req(1, "tools/list"), call(2, "find_splits", workspace="projects/kitchen"),
+             call(3, "find_splits", workspace="Projects/Alpha"), call(4, "find_splits", workspace="Projects/Nope"),
+             call(5, "find_splits"), call(6, "find_splits", workspace="Projects/Kitchen/Notes")], env=penv)
+fs = {t["name"]: t for t in r[1]["result"]["tools"]}.get("find_splits")
+check(fs is not None and fs["inputSchema"]["required"] == ["workspace"]
+      and "workspace" in fs["inputSchema"]["properties"], "find_splits is listed with `workspace` required", str(fs))
+check("create_workspace" in fs["description"] and "rename_note" in fs["description"] and "PascalCase" in fs["description"]
+      and "outside_links" in fs["description"], "its description tells the model how to propose and move")
+out = payload(r[2])
+check(not r[2]["result"]["isError"] and out["workspace"] == "Projects/Kitchen" and out["notes"] == 3
+      and "candidates" in out, "it returns the CLI's JSON", text(r[2])[:300])
+calls = split_log.read_text().splitlines()
+check(calls == [f"split --vault {v} --workspace Projects/Kitchen"],
+      "the CLI gets split --vault <v> --workspace Projects/<Name>, in the on-disk spelling", str(calls))
+check(r[3]["result"]["isError"] and "repo workspace" in text(r[3]), "a repo workspace is refused", text(r[3]))
+check(all(r[i]["result"]["isError"] for i in (4, 5, 6)), "an unknown workspace, none and a deeper path are refused",
+      text(r[4]) + text(r[5]) + text(r[6]))
+check(len(calls) == 1, "refusals never reach the CLI", str(calls))
+check(tree(v) == before, "the vault tree is unchanged")
+r = session([INIT, call(1, "find_splits", workspace="Projects/Kitchen")],
+            env={**vault_env(v), "DEVWB_APP_CLI": str(FAIL_STUB)})
+check(r[1]["result"]["isError"] and "scan exploded" in text(r[1]), "a CLI failure passes through as the tool error", text(r[1]))
+v2, env2 = sync_env("split-sync")
+(v2 / "Projects" / "WorkspaceIndex.md").write_text(
+    (v2 / "Projects" / "WorkspaceIndex.md").read_text() + "\n## Topic workspaces\n\n| Workspace | About |\n|---|---|\n"
+    "| [[Projects/Alpha/Overview]] | Alpha |\n")
+(v2 / "Projects" / "Alpha" / ".vault-config.json").write_text(json.dumps({"project": "alpha", "topics": {}}))
+slog = Path(env2.pop("_log"))
+c = Client(env2)
+res = c.ask(call(1, "find_splits", workspace="Projects/Alpha"))
+time.sleep(1.5)
+check(not res["result"]["isError"] and ends(slog) == 0, "the call does not set pending sync", text(res)[:300])
+c.close()
+check(ends(slog) == 0, "and quitting runs no end")
 sys.path.insert(0, str(ROOT / "app"))
 import server as srv  # noqa: E402
+
+
+class NoSplitLock:
+    def __init__(self, _v):
+        raise AssertionError("find_splits took the cross-process VaultLock")
+
+
+real_lock, real_vault, real_cli = srv.VaultLock, srv.vault, srv.cli
+srv.VaultLock, srv.vault = NoSplitLock, (lambda: v)
+srv.cli = lambda *a, **k: subprocess.CompletedProcess(a, 0, '{"candidates": []}', "")
+try:
+    got = srv.find_splits({"workspace": "Projects/Kitchen"})
+    lock_free = got == {"candidates": []}
+except AssertionError as e:
+    lock_free, got = False, str(e)
+finally:
+    srv.VaultLock, srv.vault, srv.cli = real_lock, real_vault, real_cli
+check(lock_free, "find_splits takes no cross-process vault lock", str(got))
+
+section("scan fix hints")
 
 hv = make_vault("hints")
 (hv / ".dev-workbook.json").write_text('{"unmanaged": ["HouseStyles"]}')

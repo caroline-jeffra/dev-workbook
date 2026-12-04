@@ -593,6 +593,19 @@ def scan_workspace(args: dict) -> dict:
     return with_fixes(v, result) if isinstance(result, dict) else result
 
 
+def find_splits(args: dict) -> dict:
+    v = vault()
+    target = scan_target(v, args.get("workspace"))
+    # Read-only like scan_workspace: no vault lock, and nothing marked as written.
+    r = cli("split", "--vault", str(v), "--workspace", target)
+    if r.returncode != 0:
+        raise ToolError((r.stderr or r.stdout).strip() or f"split failed (exit {r.returncode})")
+    try:
+        return json.loads(r.stdout)
+    except ValueError:
+        raise ToolError("the split detector printed something that is not JSON") from None
+
+
 def committed(v: Path, rel: str) -> bool:
     """git tracks the note and it has no staged or unstaged changes."""
     return git_out(v, "--literal-pathspecs", "ls-files", "--error-unmatch", "--", rel) is not None \
@@ -887,6 +900,24 @@ TOOLS: dict[str, tuple[Tool, str, dict, list[str]]] = {
                        {"workspace": {"type": "string", "description": "'Projects/<Name>' of a topic workspace from "
                                       "list_workspaces; omit to scan every topic workspace."}},
                        []),
+    "find_splits": (find_splits,
+                    "Find groups of notes in a topic workspace that link mostly to each other and could be "
+                    "split off into a workspace of their own. Run it when the user says a workspace has "
+                    "grown too big or mixes subjects. It returns `candidates`, each with its `notes` (`path`, "
+                    "`to`, `title`, `type`), `internal_links`, `external_links`, `outside_links` and "
+                    "`cohesion`; `notes`, `links`, `unlinked` and `dropped` say what was considered, so an "
+                    "empty result can be explained. Read-only; it moves nothing. For each candidate, propose "
+                    "a PascalCase `name` and a one-line `about` (no `|`) from its notes' titles, and show the "
+                    "user both with the notes; when a candidate's `outside_links` exceed its `internal_links`, "
+                    "say it may belong with another workspace instead. Only with the user's go-ahead, call "
+                    "create_workspace with that name and about (on a name clash, propose another), then "
+                    "rename_note each note from `path` to `Projects/<Name>/<to>`, with dry_run first. Stop at "
+                    "the first error and tell the user which notes moved and which did not (running "
+                    "find_splits again shows what is left). Logs, ProgressLog and the Overview stay. Topic "
+                    "workspaces only.",
+                    {"workspace": {"type": "string", "description": "'Projects/<Name>' of a topic workspace from "
+                                   "list_workspaces."}},
+                    ["workspace"]),
     "create_workspace": (create_workspace,
                          "Create a topic workspace: one for a subject or project with no code repo, so "
                          "chats about it share one durable record (Overview, Next up, log, notes). Only "
