@@ -81,6 +81,7 @@ INDEX = """# Workspace Index
 | [[Projects/Sparse/Overview]] | Barely linked |
 | [[Projects/Twins/Overview]] | Two triangles |
 | [[Projects/Twins2/Overview]] | Two triangles, other names |
+| [[Projects/Weak/Overview]] | A loosely attached group |
 """
 
 
@@ -110,7 +111,7 @@ def paths_of(cand: dict) -> set[str]:
 def make_vault(root: Path) -> Path:
     v = root / "vault"
     write(v / "Projects" / "WorkspaceIndex.md", INDEX)
-    for name in ("RepoWs", "Sparse", "Twins", "Twins2"):
+    for name in ("RepoWs", "Sparse", "Twins", "Twins2", "Weak"):
         make_workspace(v, name)
     # Group A: eight notes linking to each other; Dup also exists in Other, so [[Dup]] is ambiguous.
     group_a = [f"A{i}" for i in range(1, 8)] + ["Dup"]
@@ -147,6 +148,12 @@ def make_vault(root: Path) -> Path:
     # Sparse: two linked pairs and two loose notes.
     for name, text in {"N1": "[[N2]]", "N2": "x", "N3": "[[N4]]", "N4": "x", "N5": "x", "N6": "x"}.items():
         write(v / "Projects" / "Sparse" / "Notes" / f"{name}.md", f"# {name}\n\n{text}\n")
+    # Weak: a clique of eight and a clique of four joined by three links, so the smaller one's
+    # cohesion is 6 / 9, between the two bars.
+    big, small = [f"W{i}" for i in range(1, 9)], [f"V{i}" for i in range(1, 5)]
+    bridges = {"V1": "[[W1]]", "V2": "[[W2]]", "V3": "[[W3]]"}
+    for n, text in {**clique(big), **clique(small, bridges)}.items():
+        write(v / "Projects" / "Weak" / "Notes" / f"{n}.md", text)
     return v
 
 
@@ -170,7 +177,7 @@ try:
     section("A workspace with two groups")
     res = split(v, "Mixed")
     check(set(res) == {"workspace", "notes", "links", "runs", "threshold", "unconverged_runs", "candidates",
-                       "unlinked", "dropped"}, "the result has the documented keys", str(sorted(res)))
+                       "weaker", "unlinked", "dropped"}, "the result has the documented keys", str(sorted(res)))
     check(res["workspace"] == "Projects/Mixed" and res["runs"] == 50 and res["threshold"] == 0.9,
           "it names the workspace, the runs and the threshold")
     check(res["notes"] == 14, "nodes are the workspace's notes less root files, logs, hubs, generated notes "
@@ -198,6 +205,18 @@ try:
           "the unlinked count and paths", str(res["unlinked"]))
     check(res["unconverged_runs"] == 0, "the fixtures settle in every run", str(res["unconverged_runs"]))
     check("Projects/Mixed/Notes/A1.md" not in paths_of(cand), "the larger group is not a candidate")
+
+    check(res["weaker"] == [], "a clear split leaves `weaker` empty", str(res["weaker"]))
+
+    # -----------------------------------------------------------------------------------------
+    section("Weaker groups")
+    wk = split(v, "Weak")
+    check(wk["candidates"] == [] and len(wk["weaker"]) == 1, "a loosely attached group is `weaker`, not a candidate",
+          str((wk["candidates"], wk["weaker"])))
+    w = wk["weaker"][0]
+    check(paths_of(w) == {f"Projects/Weak/Notes/V{i}.md" for i in range(1, 5)} and 0.6 <= w["cohesion"] < 0.8
+          and list(w) == list(cand), "it has the same fields as a candidate and a cohesion between the bars", str(w))
+    check(split(v, "Sparse")["weaker"] == [], "a sparse workspace has none")
 
     # -----------------------------------------------------------------------------------------
     section("Resolution")

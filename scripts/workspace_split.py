@@ -44,6 +44,7 @@ THRESHOLD = 0.9           # an edge is kept when its ends share a label in this 
 MIN_SIZE = 3              # fewest notes in a candidate
 MAX_SHARE = 0.5           # a candidate holds at most this share of the nodes
 MIN_COHESION = 0.8
+MIN_WEAK_COHESION = 0.6   # below MIN_COHESION but this high: reported as `weaker`, a less clear-cut split
 UNLINKED_SHOWN = 10
 TITLE_CAP = 200
 
@@ -197,7 +198,7 @@ def split(vault: Path, workspace: str) -> dict:
     groups, unconverged = consensus(len(paths), edges)
     degree = Counter(v for e in edges for v in e)
 
-    candidates = []
+    candidates, weaker = [], []
     for members in groups:
         if len(members) < MIN_SIZE or len(members) > MAX_SHARE * len(paths):
             continue
@@ -205,7 +206,7 @@ def split(vault: Path, workspace: str) -> dict:
         internal = sum(1 for a, b in edges if a in inside and b in inside)
         external = sum(1 for a, b in edges if (a in inside) != (b in inside))
         cohesion = internal / (internal + external) if internal + external else 0.0
-        if cohesion < MIN_COHESION:
+        if cohesion < MIN_WEAK_COHESION:
             continue
         rows = []
         for v in members:
@@ -216,15 +217,18 @@ def split(vault: Path, workspace: str) -> dict:
                          "title": vm.one_line(title if isinstance(title, str) and title.strip() else n.name,
                                               TITLE_CAP),
                          "type": vm.one_line(n.doctype, 60)})
-        candidates.append({"notes": rows, "internal_links": internal, "external_links": external,
-                           "outside_links": sum(g["outside"][paths[v]] for v in members),
-                           "cohesion": round(cohesion, 2), "_key": cohesion})
-    candidates.sort(key=lambda c: (-len(c["notes"]), -c["_key"], nfc(c["notes"][0]["path"])))
-    for c in candidates:
-        del c["_key"]
+        group = {"notes": rows, "internal_links": internal, "external_links": external,
+                 "outside_links": sum(g["outside"][paths[v]] for v in members),
+                 "cohesion": round(cohesion, 2), "_key": cohesion}
+        (candidates if cohesion >= MIN_COHESION else weaker).append(group)
+    for found in (candidates, weaker):
+        found.sort(key=lambda c: (-len(c["notes"]), -c["_key"], nfc(c["notes"][0]["path"])))
+        for c in found:
+            del c["_key"]
     lonely = [p for p in paths if degree[pos[p]] == 0]
     return {"workspace": vm.one_line(ws_rel), "notes": len(paths), "links": len(edges), "runs": RUNS,
             "threshold": THRESHOLD, "unconverged_runs": unconverged, "candidates": candidates,
+            "weaker": weaker,
             "unlinked": {"count": len(lonely), "paths": [p + ".md" for p in lonely[:UNLINKED_SHOWN]]},
             "dropped": g["dropped"]}
 

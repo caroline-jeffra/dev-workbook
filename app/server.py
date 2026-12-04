@@ -906,7 +906,7 @@ TOOLS: dict[str, tuple[Tool, str, dict, list[str]]] = {
                     "grown too big or mixes subjects. It returns `candidates`, each with its `notes` (`path`, "
                     "`to`, `title`, `type`), `internal_links`, `external_links`, `outside_links` and "
                     "`cohesion`; `notes`, `links`, `unlinked` and `dropped` say what was considered, so an "
-                    "empty result can be explained. Read-only; it moves nothing. For each candidate, propose "
+                    "empty result can be explained. `weaker` lists groups that pass every test except cohesion (0.6 to 0.8): present them after the candidates as less clear-cut, showing each one's cohesion, and treat them the same way only if the user asks for one. Read-only; it moves nothing. For each candidate, propose "
                     "a PascalCase `name` and a one-line `about` (no `|`) from its notes' titles, and show the "
                     "user both with the notes; when a candidate's `outside_links` exceed its `internal_links`, "
                     "say it may belong with another workspace instead. Only with the user's go-ahead, call "
