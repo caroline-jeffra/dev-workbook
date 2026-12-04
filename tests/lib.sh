@@ -151,6 +151,36 @@ run_hook_no_vault() {
   return 0
 }
 
+# hold_vault_lock <vault> — hold the vault lock (hooks/vault_lock.py) in a background process, under
+# the isolated HOME the hooks run with, until release_vault_lock. Returns once the holder says it
+# holds it (the barrier), so no test sleeps to wait for it.
+hold_vault_lock() {
+  local in="$TEST_TMP/hold.in.$$" out="$TEST_TMP/hold.out.$$" line
+  mkdir -p "$TEST_TMP/home.$$"
+  rm -f "$in" "$out"
+  mkfifo "$in" "$out"
+  HOME="$TEST_TMP/home.$$" python3 -c '
+import sys
+sys.path.insert(0, sys.argv[1])
+import vault_lock
+from pathlib import Path
+with vault_lock.locked(Path(sys.argv[2]), who="rename"):
+    print("held", flush=True)
+    sys.stdin.readline()
+' "$HOOKS" "$1" <"$in" >"$out" &
+  HOLDER_PID=$!
+  exec 7>"$in"
+  read -r line <"$out"
+  [ "$line" = held ] || nope 'hold_vault_lock: the holder did not take the lock' "$line"
+}
+
+release_vault_lock() {
+  printf '\n' >&7
+  exec 7>&-
+  wait "$HOLDER_PID" 2>/dev/null
+  rm -f "$TEST_TMP/hold.in.$$" "$TEST_TMP/hold.out.$$"
+}
+
 # Convenience git queries against a fixture vault.
 gitq()      { git -C "$1" "${@:2}" 2>/dev/null; }
 head_msg()  { git -C "$1" log -1 --format=%s 2>/dev/null; }

@@ -240,19 +240,40 @@ warnings_file() {
 
 # ---------------------------------------------------------------- background-session spool
 
-# apply_spool <vault> [ending session id] — merge in the notes that finished background sessions
-# staged with `dev-workbook stage` (see vault_spool.py), and print one line per thing worth
-# reporting. Call it under the session-end lock. Without Python it does nothing: the spool waits.
+# apply_spool <vault> [ending session id] [lock wait seconds] — merge in the notes that finished
+# background sessions staged with `dev-workbook stage` (see vault_spool.py), and print one line per
+# thing worth reporting. Call it under the session-end lock; it takes the vault lock itself, waiting
+# the given seconds (10 by default) and leaving the spool for the next session end if it stays
+# busy. Without Python it does nothing: the spool waits.
 apply_spool() {
   local py script
   script="${CLAUDE_PLUGIN_ROOT:-${PLUGIN_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/..}}/hooks/vault_spool.py"
   [ -f "$script" ] || return 0
   for py in python3 python; do
     if command -v "$py" >/dev/null 2>&1; then
-      "$py" "$script" apply "$1" "${2-}" 2>/dev/null
+      "$py" "$script" apply "$1" "${2-}" --wait "${3:-10}" 2>/dev/null
       return 0
     fi
   done
+}
+
+# run_locked <vault> <seconds> <who> <command…> — run a command holding the vault lock
+# (vault_lock.py), waiting up to <seconds> for it. Returns 75 when the lock stayed busy, else the
+# command's own status. Without Python the command runs unlocked: every writer that takes the lock
+# is Python, so none can be running.
+run_locked() {
+  local vault="$1" secs="$2" who="$3" py script
+  shift 3
+  script="${CLAUDE_PLUGIN_ROOT:-${PLUGIN_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/..}}/hooks/vault_lock.py"
+  if [ -f "$script" ]; then
+    for py in python3 python; do
+      if command -v "$py" >/dev/null 2>&1; then
+        "$py" "$script" run "$vault" --wait "$secs" --who "$who" -- "$@" 2>/dev/null
+        return $?
+      fi
+    done
+  fi
+  "$@"
 }
 
 # ---------------------------------------------------------------- session-end lock

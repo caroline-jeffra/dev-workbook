@@ -4,8 +4,22 @@
 # once at session start, written freely during the session, and flushed to the remote once here —
 # the skills themselves never commit or push.
 #
-# Fails open on every path: if anything is missing or goes wrong, exit 0 with no output so a hook
-# bug can never break the user's session teardown.
+# Two phases, so a network push never holds the vault lock (vault_lock.py):
+#
+#   vault-push.sh          both: the commit phase under the vault lock, then the push phase
+#   vault-push.sh commit   guards, selection, `git add`, commit. Exit 0: the push phase may run (it
+#                          committed, or there was nothing to commit and earlier commits may wait to
+#                          be pushed); exit 1: it declined (a failed add or commit, a merge in
+#                          progress, conflicts, a detached HEAD). Never exits 75.
+#   vault-push.sh push     the push alone, with no lock held
+#
+# The commit phase waits DEVWB_COMMIT_LOCK_WAIT seconds (default 10) for the vault lock; if another
+# writer still holds it, nothing is committed or pushed this time and the next session end retries.
+# Without Python the commit phase runs unlocked: every writer that takes the lock is Python, so
+# none can be running.
+#
+# Fails open on every path: if anything is missing or goes wrong, exit 0 so a hook bug can never
+# break the user's session teardown.
 
 set -u
 
@@ -66,6 +80,40 @@ push_if_safe() {
   return 0
 }
 
+# --- Phases ------------------------------------------------------------------
+
+if [ "${1-}" = push ]; then
+  [ -n "$(git -C "$VAULT" remote 2>/dev/null)" ] || exit 0
+  if [ -n "${DEVWB_COMMITTED:-}" ]; then
+    push_if_safe "vault committed locally but the push failed"
+  elif [ -n "$(git -C "$VAULT" log '@{upstream}..HEAD' --oneline 2>/dev/null)" ]; then
+    # Nothing new locally, but an earlier push may have failed: flush the unpushed commits.
+    push_if_safe "vault has unpushed commits from an earlier session and the retry failed"
+  fi
+  exit 0
+fi
+
+if [ -z "${1-}" ]; then
+  unset DEVWB_COMMITTED
+  before="$(git -C "$VAULT" rev-parse -q --verify HEAD 2>/dev/null)"
+  run_locked "$VAULT" "${DEVWB_COMMIT_LOCK_WAIT:-10}" vault-push bash "$0" commit
+  rc=$?
+  case "$rc" in
+    0) ;;
+    1) exit 0 ;;                 # declined: the commit phase said why
+    75)
+      say "vault changes are NOT committed or pushed this time: another process holds the vault lock. The next session end retries."
+      exit 0 ;;
+    *)
+      say "vault changes are NOT committed or pushed this time: the vault lock could not be taken (status $rc)."
+      exit 0 ;;
+  esac
+  [ "$(git -C "$VAULT" rev-parse -q --verify HEAD 2>/dev/null)" = "$before" ] || export DEVWB_COMMITTED=1
+  exec bash "$0" push
+fi
+
+[ "$1" = commit ] || exit 0
+
 # An operation is in progress if git is holding any of these state files. Checked by
 # `rev-parse --git-path` so this is correct inside a linked worktree or a submodule, where
 # the state lives outside a literal .git directory.
@@ -90,7 +138,7 @@ done
 
 if [ -n "$in_progress" ]; then
   say "vault has $in_progress in progress — not committing. Finish or abort it, then the next session will flush."
-  exit 0
+  exit 1
 fi
 
 # Unmerged paths, belt-and-braces. A conflicted merge is caught above by MERGE_HEAD, but a
@@ -98,7 +146,7 @@ fi
 # `git checkout --merge`), and committing one writes conflict markers into a note.
 if [ -n "$(git -C "$VAULT" ls-files -u 2>/dev/null)" ]; then
   say "vault has unresolved conflicts — not committing. Resolve them, then the next session will flush."
-  exit 0
+  exit 1
 fi
 
 # Detached HEAD: a commit here is reachable from no branch, so the next checkout orphans it
@@ -106,17 +154,14 @@ fi
 # to commit at all.
 if ! git -C "$VAULT" symbolic-ref -q HEAD >/dev/null 2>&1; then
   say "vault is on a detached HEAD — not committing, since the commit would not be on any branch. Check out a branch to flush."
-  exit 0
+  exit 1
 fi
 
 # --- Work detection ----------------------------------------------------------
 
 # Anything to do? Staged, unstaged, or untracked changes all count.
 if [ -z "$(git -C "$VAULT" status --porcelain 2>/dev/null)" ]; then
-  # Nothing new locally, but an earlier push may have failed — try to flush any unpushed commits.
-  if [ -n "$(git -C "$VAULT" log '@{upstream}..HEAD' --oneline 2>/dev/null)" ]; then
-    push_if_safe "vault has unpushed commits from an earlier session and the retry failed"
-  fi
+  # Nothing new locally; an earlier push may have failed, which the push phase retries.
   exit 0
 fi
 
@@ -218,10 +263,7 @@ if [ "${#skipped_unowned[@]}" -gt 0 ]; then
 fi
 
 if [ "${#to_commit[@]}" -eq 0 ] && [ "${#staged_only[@]}" -eq 0 ]; then
-  # Nothing the plugin owns changed. Still flush any unpushed commits from an earlier session.
-  if [ -n "$(git -C "$VAULT" log '@{upstream}..HEAD' --oneline 2>/dev/null)" ]; then
-    push_if_safe "vault has unpushed commits from an earlier session and the retry failed"
-  fi
+  # Nothing the plugin owns changed. The push phase still flushes unpushed commits from an earlier session.
   exit 0
 fi
 
@@ -238,7 +280,7 @@ date_stamp="$(date +%Y-%m-%d 2>/dev/null || echo session)"
 # --literal-pathspecs throughout: a note named `a[1].md` or `:(glob)x` is a file name, not a pattern.
 if [ "${#to_commit[@]}" -gt 0 ] && ! add_err="$(git -C "$VAULT" --literal-pathspecs add -- "${to_commit[@]}" 2>&1)"; then
   say "could not stage vault changes: ${add_err%%$'\n'*}"
-  exit 0
+  exit 1
 fi
 
 # The commit names its paths. A bare `git commit` takes the whole index, so anything already staged
@@ -260,14 +302,11 @@ if ! commit_err="$(git -C "$VAULT" --literal-pathspecs commit -m "vault: session
       say "vault changes are NOT committed: ${commit_err%%$'\n'*}"
       ;;
   esac
-  exit 0
+  exit 1
 fi
 
-# Push. A missing remote is a legitimate local-only vault, not a fault — stay quiet. A rejected
-# or failed push against a configured remote means the commit exists only on this machine, which
-# the user needs to know about.
-if [ -n "$(git -C "$VAULT" remote 2>/dev/null)" ]; then
-  push_if_safe "vault committed locally but the push failed"
-fi
-
+# Committed. The push phase (`vault-push.sh push`) runs after this one releases the vault lock: a
+# missing remote is a legitimate local-only vault, not a fault, and a rejected or failed push
+# against a configured remote means the commit exists only on this machine, which the user needs
+# to know about.
 exit 0

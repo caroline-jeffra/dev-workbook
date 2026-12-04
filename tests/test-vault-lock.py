@@ -250,6 +250,14 @@ finally:
         os.environ.pop("DEVWB_LOCK_WAIT", None)
     else:
         os.environ["DEVWB_LOCK_WAIT"] = saved_wait
+os.environ.pop("DEVWB_LOCK_WAIT", None)
+check(vault_lock.effective_wait(30) == 30 and vault_lock.effective_wait(None) == 60.0, "without DEVWB_LOCK_WAIT a given wait is used as it is")
+os.environ["DEVWB_LOCK_WAIT"] = "2"
+try:
+    check(vault_lock.effective_wait(30) == 2 and vault_lock.effective_wait(1) == 1 and vault_lock.effective_wait(None) == 2,
+          "DEVWB_LOCK_WAIT caps every given wait")
+finally:
+    os.environ.pop("DEVWB_LOCK_WAIT", None)
 real = vault_lock._flock
 
 

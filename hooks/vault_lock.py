@@ -13,7 +13,8 @@ XDG_STATE_HOME, no git call, no path string), so every process of one user agree
 one vault however its path is spelled: through a symlink, or as a case variant on a case-insensitive
 volume. The file is opened O_NOFOLLOW, mode 0600, and never deleted.
 
-Waits, per writer (a `wait` of None means `wait_seconds()`: DEVWB_LOCK_WAIT, else 60 s):
+Waits, per writer (a `wait` of None means `wait_seconds()`: DEVWB_LOCK_WAIT, else 60 s; when
+DEVWB_LOCK_WAIT is set it also caps every other wait below):
 
     rename_note, delete_note, qualify_links, workspace_closeout   DEVWB_LOCK_WAIT or 60 s
     the app's tools (not the syncs)                                30 s
@@ -56,6 +57,7 @@ WAIT = 60.0
 HELD_ENV = "DEVWB_VAULT_LOCK_HELD"
 WHO_MAX = 60
 EXIT_BUSY = 75
+EXIT_UNLOCKED = 74      # the lock could not be taken for a reason other than busy
 
 _flock = fcntl.flock             # a seam for tests: a flock error that is not 'busy' must propagate
 _local = threading.local()      # this thread's holds: {(dev, ino): Held}
@@ -86,6 +88,15 @@ def wait_seconds() -> float:
     except (KeyError, ValueError):
         return WAIT
     return max(value, 0.0) if math.isfinite(value) else WAIT   # nan and inf would wait forever
+
+
+def effective_wait(wait: float | None) -> float:
+    """Seconds to wait: `wait`, or `wait_seconds()` for None. DEVWB_LOCK_WAIT, when set, caps every
+    wait (the writers' own defaults are only ceilings), so a tester or a user can shorten them all."""
+    if wait is None:
+        return wait_seconds()
+    wait = max(wait, 0.0)
+    return min(wait, wait_seconds()) if "DEVWB_LOCK_WAIT" in os.environ else wait
 
 
 def lock_path(vault: Path) -> tuple[Path, tuple[int, int]]:
@@ -178,7 +189,7 @@ def locked(vault: Path, wait: float | None = None, *, who: str = ""):
         return
     fd = _open(path)
     try:
-        deadline = time.monotonic() + (wait_seconds() if wait is None else max(wait, 0.0))
+        deadline = time.monotonic() + effective_wait(wait)
         while True:
             try:
                 _flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -264,6 +275,9 @@ def main(argv: list[str] | None = None) -> int:
     except Busy as exc:
         print(str(exc), file=sys.stderr)
         return EXIT_BUSY
+    except Exception as exc:                    # noqa: BLE001 - never look like the command's own 0 or 1
+        print(f"vault_lock: cannot take the vault lock: {type(exc).__name__}: {exc}", file=sys.stderr)
+        return EXIT_UNLOCKED
 
 
 if __name__ == "__main__":
