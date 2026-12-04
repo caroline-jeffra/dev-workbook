@@ -1215,6 +1215,31 @@ finally:
     shutil.rmtree(tmp16, ignore_errors=True)
 
 # ---------------------------------------------------------------------------
+section("No home directory: maintain skips, with one warning line")
+# ---------------------------------------------------------------------------
+
+tmp17 = Path(tempfile.mkdtemp(prefix="dev-workbook-vm-nohome."))
+try:
+    ws = tmp17 / "Projects" / "Demo"
+    write(ws / ".vault-config.json", json.dumps({"project": "demo", "topics": {}}))
+    write(ws / "Overview.md", "---\ntype: overview\nstatus: active\n---\n\n# demo\n")
+    env_nohome = {k: val for k, val in os.environ.items() if k != "HOME"}
+    r = subprocess.run(
+        [sys.executable, "-c",
+         "import pwd, sys\n"
+         "def nobody(*_a): raise KeyError('no passwd entry')\n"
+         "pwd.getpwuid = nobody\n"
+         "sys.path.insert(0, sys.argv[1]); import vault_maintain; sys.argv = ['vault_maintain.py', sys.argv[2]]\n"
+         "sys.exit(vault_maintain.main() or 0)",
+         str(HOOKS), str(tmp17)], env=env_nohome, capture_output=True, text=True, timeout=60)
+    lines = [ln for ln in r.stdout.splitlines() if ln.strip()]
+    check(r.returncode == 0 and len(lines) == 1
+          and lines[0].startswith("vault-maintain: warning: skipped, could not take the vault lock"),
+          "with no home directory maintain prints one skip warning and exits 0", f"{r.returncode} {r.stdout!r} {r.stderr[-300:]!r}")
+finally:
+    shutil.rmtree(tmp17, ignore_errors=True)
+
+# ---------------------------------------------------------------------------
 print()
 if not FAIL:
     print(f"\033[32m{PASS} passed\033[0m")
