@@ -449,7 +449,7 @@ try:
     check(r.returncode == 1 and "symlink" in r.stderr, "--workspace refuses a workspace whose config is a symlink", r.stderr)
     res = scan(v20)
     missing = [f["detail"] for g in res["workspaces"] for f in g["findings"] if f["code"] == "topic-row-missing-folder"]
-    check(any("Projects/Evil" in d and "no .vault-config.json" in d for d in missing)
+    check(any("Projects/Evil" in d and ".vault-config.json is a symlink" in d for d in missing)
           and "Projects/Evil" not in [g["workspace"] for g in res["workspaces"] if any(f["code"] == "bad-name" for f in g["findings"])],
           "a topic row whose folder's config is a symlink is reported, and the folder is not scanned", str(missing))
 
@@ -565,7 +565,8 @@ try:
         mine = rendered([ws_scan.finding(path, "ambiguous-link", detail)])[0]
         expect = lint_line.replace(ws_scan.POINTER, "")
         check(len(mine) <= ws_scan.LINE_CAP and "(scripts" not in mine and "qualify_links" not in mine
-              and (mine == expect or (mine.endswith("…") and lint_line.startswith(mine[:-1]))),
+              and (mine == expect or lint_line.startswith(mine.rstrip("…")))
+              and mine.rstrip("…").endswith("x"),
               f"an ambiguous-link detail of {n} characters is capped as lint caps it, pointer removed", mine[-60:])
 
     # A one-workspace scan still says when there is no index to check against.
@@ -591,6 +592,17 @@ try:
         ws_scan.freshness = real_fresh
     kit = {f["code"] for f in group(res, "Projects/Kitchen")["findings"]}
     check("error" in kit and "bad-name" in kit, "a failure in the freshness check keeps the lint findings", str(kit))
+
+    # A cut that falls before the pointer keeps the detail's own last characters.
+    own = "y" * 330 + " ("
+    detail = own + "z" * 100 + ws_scan.POINTER
+    lint_line = vm.one_line(vm.render_finding(path, "ambiguous-link", detail), ws_scan.LINE_CAP)
+    mine = rendered([ws_scan.finding(path, "ambiguous-link", detail)])[0]
+    check(mine == lint_line, "a cut before the pointer is lint's cut exactly", mine[-40:] + " | " + lint_line[-40:])
+
+    # A path so long the cut leaves no room still shows some detail.
+    long = ws_scan.finding("Projects/" + "a" * 400 + ".md", "missing-field", "no type field")
+    check(long["detail"] == "no type field", "a very long path still keeps the detail", repr(long["detail"]))
 
     # The fold is canonical: casefold can leave text that is not NFC.
     for ch in ("\u01f0", "\u0390", "\u1e96"):

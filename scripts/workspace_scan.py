@@ -83,14 +83,14 @@ def finding(path: str, code: str, detail: str) -> dict:
     after."""
     line = vm.one_line(vm.render_finding(path, code, detail), LINE_CAP)
     if code == "ambiguous-link" and detail.endswith(POINTER):
-        if line.endswith(POINTER):
-            line = line[:-len(POINTER)]
-        elif line.endswith("…"):
-            body = line[:-1]
-            cut = next((k for k in range(len(POINTER), 0, -1) if body.endswith(POINTER[:k])), 0)
-            line = body[:len(body) - cut] + "…"
+        plain = len(vm.one_line(vm.render_finding(path, code, detail[:-len(POINTER)])))
+        if len(line.rstrip("…")) > plain:
+            line = line[:plain]           # the cut fell inside the pointer: the detail itself is whole
     prefix = len(path) + len(code) + len(": ") + len(" — ")
-    out = {"path": vm.one_line(path), "code": vm.one_line(code), "detail": line[prefix:]}
+    shown = line[prefix:]
+    if not shown and detail:              # a path so long the cut left no detail: keep some of it
+        shown = vm.one_line(detail, 120)
+    out = {"path": vm.one_line(path), "code": vm.one_line(code), "detail": shown}
     if out["path"] != path:
         out["path_changed"] = True
     return out
@@ -190,6 +190,8 @@ def folder_problem(projects: Path, name: str, folders: dict[str, str]) -> str | 
         return "its folder does not exist"
     if probe(Path.is_symlink, entry):
         return "its folder is a symlink"
+    if probe(Path.is_symlink, entry / ".vault-config.json"):
+        return "its .vault-config.json is a symlink"
     if not is_workspace(entry):
         return "its folder has no .vault-config.json"
     overview = entry / "Overview.md"
