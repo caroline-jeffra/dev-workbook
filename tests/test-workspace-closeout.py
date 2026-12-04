@@ -519,6 +519,30 @@ check(r.stdout.strip().splitlines()[-1] == "commit=none pushed=yes", "with nothi
 r = run(git_vault("commit-local", remote=False), pay(), "--commit")
 check(r.stdout.strip().splitlines()[-1].endswith("commit=" + git(TMP / "commit-local", "rev-parse", "--short", "HEAD") + " pushed=no-remote"),
       "a vault with no remote: pushed=no-remote", r.stdout)
+# Run under the app, which holds the vault lock around the CLI: the descriptor reaches the commit phase
+# through closeout, so the commit goes ahead instead of waiting on its own parent.
+sys.path.insert(0, str(ROOT / "hooks"))
+import vault_lock  # noqa: E402
+
+v = git_vault("commit-held")
+v_bare = git_vault("commit-held-nodesc")
+
+
+def closeout_commit(vault_: Path, env: dict, fds: tuple = ()):
+    argv = [sys.executable, BIN, "closeout", "--vault", str(vault_), "--workspace", "Projects/Alpha", "--commit"]
+    return subprocess.run(argv, input=json.dumps(pay(learned=["held"])), capture_output=True, text=True, env=env, pass_fds=fds)
+
+
+with vault_lock.locked(v.resolve(), who="app") as held, vault_lock.locked(v_bare.resolve(), who="app"):
+    env, fds = held.child_args({**os.environ, "DEVWB_LOCK_WAIT": "0.5"})
+    r = closeout_commit(v, env, fds)
+    last = r.stdout.strip().splitlines()[-1] if r.stdout.strip() else ""
+    check(r.returncode == 0 and last.startswith("commit=") and "commit=failed" not in last and "commit=none" not in last
+          and git(v, "rev-list", "--count", "origin/main..HEAD") == "0",
+          "closeout run under the app's lock commits and pushes: the descriptor reaches the commit phase", r.stdout + r.stderr)
+    r = closeout_commit(v_bare, {**os.environ, "DEVWB_LOCK_WAIT": "0.5"})
+    check(r.returncode == 1 and "vault busy" in r.stderr, "while a process without the descriptor waits and fails busy", r.stdout + r.stderr)
+
 v = git_vault("commit-merge")
 (v / ".git" / "MERGE_HEAD").write_text(git(v, "rev-parse", "HEAD") + "\n")
 head = git(v, "rev-parse", "HEAD")
