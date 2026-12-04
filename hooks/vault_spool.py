@@ -418,20 +418,25 @@ def pending(vault: Path) -> list[str]:
     return lines
 
 
+def parse_wait_args(args: list[str]) -> tuple[float, list[str]]:
+    """(seconds to wait for the vault lock, args without `--wait N`): 10 unless N is a finite,
+    non-negative number."""
+    wait = 10.0
+    args = list(args)
+    if "--wait" in args:                       # apply only
+        i = args.index("--wait")
+        wait = vault_lock.parse_wait(args[i + 1] if i + 1 < len(args) else None, 10.0)
+        del args[i:i + 2]
+    return wait, args
+
+
 def main(argv: list[str] | None = None) -> int:
     """vault_spool.py stage VAULT PATH | apply VAULT [SESSION] [--wait SECONDS] | list VAULT"""
     args = list(sys.argv[1:] if argv is None else argv)
     if len(args) < 2 or args[0] not in ("stage", "apply", "list"):
         print(main.__doc__, file=sys.stderr)
         return 2
-    wait = 10.0
-    if "--wait" in args:                       # apply only: seconds to wait for the vault lock
-        i = args.index("--wait")
-        try:
-            wait = max(float(args[i + 1]), 0.0)
-        except (IndexError, ValueError):
-            pass
-        del args[i:i + 2]
+    wait, args = parse_wait_args(args)
     cmd, vault = args[0], Path(args[1])
     if cmd == "stage":
         if len(args) != 3:

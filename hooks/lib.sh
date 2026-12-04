@@ -257,9 +257,19 @@ apply_spool() {
   done
 }
 
+# wait_or_default <value> <default> — <value> when it is a plain non-negative number (digits, an
+# optional fraction), else <default>: nan, inf, a negative or junk never becomes a wait.
+wait_or_default() {
+  case "$1" in
+    ''|*[!0-9.]*|*.*.*|.|*.) printf '%s' "$2" ;;
+    *) printf '%s' "$1" ;;
+  esac
+}
+
 # run_locked <vault> <seconds> <who> <command…> — run a command holding the vault lock
 # (vault_lock.py), waiting up to <seconds> for it. Returns 75 when the lock stayed busy, else the
-# command's own status. Without Python the command runs unlocked: every writer that takes the lock
+# command's own status; a status the command cannot have produced (74, 126, 127, 1, 2: the wrapper
+# failed) is the caller's to treat as "no lock". Without Python the command runs unlocked: every writer that takes the lock
 # is Python, so none can be running.
 run_locked() {
   local vault="$1" secs="$2" who="$3" py script

@@ -252,6 +252,23 @@ finally:
         os.environ["DEVWB_LOCK_WAIT"] = saved_wait
 os.environ.pop("DEVWB_LOCK_WAIT", None)
 check(vault_lock.effective_wait(30) == 30 and vault_lock.effective_wait(None) == 60.0, "without DEVWB_LOCK_WAIT a given wait is used as it is")
+for bad_wait in (float("nan"), float("inf"), float("-inf"), -1.0):
+    check(vault_lock.effective_wait(bad_wait) == 60.0, f"effective_wait({bad_wait}) falls back to the default", str(vault_lock.effective_wait(bad_wait)))
+for raw in ("nan", "inf", "-inf", "-1", "junk", ""):
+    check(vault_lock.parse_wait(raw, 7.0) == 7.0, f"parse_wait({raw!r}) falls back to the caller's default")
+check(vault_lock.parse_wait("2.5", 7.0) == 2.5 and vault_lock.parse_wait("0", 7.0) == 0.0, "parse_wait keeps a finite, non-negative value")
+saved_wait = os.environ.pop("DEVWB_LOCK_WAIT", None)
+p = hold(v)
+try:
+    for raw in ("nan", "inf", "-1"):
+        t0 = time.monotonic()
+        r = subprocess.run([sys.executable, str(script), "run", str(v), "--wait", raw, "--", "true"],
+                           capture_output=True, text=True, env=dict(env0, DEVWB_LOCK_WAIT="0.3"))
+        check(r.returncode == 75 and time.monotonic() - t0 < 20, f"run --wait {raw} uses the default and gives up", f"{r.returncode} {r.stderr!r}")
+finally:
+    release(p)
+    if saved_wait is not None:
+        os.environ["DEVWB_LOCK_WAIT"] = saved_wait
 os.environ["DEVWB_LOCK_WAIT"] = "2"
 try:
     check(vault_lock.effective_wait(30) == 2 and vault_lock.effective_wait(1) == 1 and vault_lock.effective_wait(None) == 2,
