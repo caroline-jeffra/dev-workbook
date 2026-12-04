@@ -11,14 +11,16 @@ edges whose two ends land in the same group in at least 90% of the runs, and rep
 set of kept edges that is a small, tightly linked group as a candidate for a new workspace.
 
 Nodes are the workspace's notes except its structural root files, logs, notes of an index type and
-generated notes, and a note whose path has control characters (counted as `skipped`: the app's tools
-cannot pass such a path on). An edge is a wikilink in a note's prose (code and HTML comments removed)
+generated notes, and a note whose path has control, separator or invisible characters or a backslash
+(counted as `skipped`: the app's tools cannot pass such a path on). An edge is a wikilink in a note's prose (code and HTML comments removed)
 that names exactly one other node, resolved by path suffix as the vault's other link checks do. A
 link that adds no edge is counted under `dropped`, so an empty result can be explained; a link to an
 attachment (a name with a file suffix that names no note) is not a note link and is not counted.
-Repeated links and a note's links to itself add nothing and are not counted.
+A note's links to itself add nothing and are not counted, and a note that links to the same note
+several times is counted once, as its edge is.
 
-The runs stop early, and `runs` says how many ran, when they would pass BUDGET seconds.
+The runs stop early, and `runs` says how many ran, when another one would take the whole call past
+BUDGET seconds.
 
 It refuses, with a one-line reason on stderr and exit 1, a --workspace outside Projects/, one that is
 missing or not a workspace, a symlink, one that is not a row under the index's `## Topic workspaces`.
@@ -113,18 +115,24 @@ def through_link(vault: Path, rels: list[str]) -> set[str]:
 def targets(text: str) -> list[tuple[str, bool]]:
     """(target, maybe a file) for each wikilink in prose. Like `vault_maintain.link_targets`, but a
     target with a short dotted suffix (`[[Release 2.1]]`) is kept, since it may name a note; whether
-    it does is settled by resolving it. Embeds of files that are not notes are skipped."""
+    it does is settled by resolving it, for embeds (`![[Release 2.1]]`) as for links: one that names
+    no note is an attachment and is not counted."""
     found = []
-    for embed, inner in vm.WIKILINK.findall(COMMENT.sub("", text)):
+    for _embed, inner in vm.WIKILINK.findall(COMMENT.sub("", text)):
         target = re.split(r"\\?\||#", inner, maxsplit=1)[0].strip()
         if not target:
             continue
         suffix = Path(target).suffix.lower()
         is_file = bool(suffix) and suffix not in NOTE_SUFFIXES
-        if embed and is_file:
-            continue
         found.append((target[:-3] if target.lower().endswith(".md") else target, is_file))
     return found
+
+
+def unpassable(rel: str) -> bool:
+    """A path the app's tools cannot be handed as it is: control, separator or invisible characters
+    (what `one_line` blanks out, which is how the scan decides it too), or a backslash, which the
+    app's `note_path` reads as a folder separator."""
+    return bool(CONTROL.search(rel)) or vm.one_line(rel) != rel or "\\" in rel
 
 
 def is_node(n: vm.Note, ws: Path, cfg: vm.Config) -> bool:
@@ -151,7 +159,7 @@ def build(vault: Path, ws: Path) -> dict:
     linked = through_link(vault, [n.path.relative_to(vault).as_posix() for n in notes])
     notes = [n for n in notes if n.path.relative_to(vault).as_posix() not in linked]
     nodes = [n for n in notes if is_node(n, ws, cfg)]
-    skipped = [n for n in nodes if CONTROL.search(n.path.relative_to(vault).as_posix())]
+    skipped = [n for n in nodes if unpassable(n.path.relative_to(vault).as_posix())]
     nodes = [n for n in nodes if n not in skipped]
     by_path = {n.path.relative_to(vault).with_suffix("").as_posix(): n for n in nodes}
     names = vm.VaultNames.scan(vault)
@@ -165,9 +173,14 @@ def build(vault: Path, ws: Path) -> dict:
     dropped = {"excluded": 0, "other_workspace": 0, "ambiguous": 0, "broken": 0}
     outside: Counter = Counter()
     for src, n in by_path.items():
+        seen: set[str] = set()                              # one count per note it names, as edges are
         for target, is_file in targets(vm.strip_code(n.body)):
             key = ws_scan.folded(target.strip("/"))
             hits = index.get(key, [])
+            named = hits[0] if len(hits) == 1 else key
+            if named in seen:
+                continue
+            seen.add(named)
             if len(hits) > 1:
                 dropped["ambiguous"] += 1
             elif not hits and key in unmanaged:
@@ -214,21 +227,27 @@ def propagate(adj: list[list[int]], seed: int) -> tuple[list[int], bool]:
     return label, False
 
 
-def consensus(size: int, edges: list[tuple[int, int]]) -> tuple[list[list[int]], int, int]:
+def consensus(size: int, edges: list[tuple[int, int]],
+              deadline: float | None = None) -> tuple[list[list[int]], int, int]:
     """The groups (connected sets of consensus edges, each sorted, ordered by first member), how
-    many runs hit the sweep cap, and how many runs ran (fewer than RUNS when BUDGET ran out)."""
+    many runs hit the sweep cap, and how many runs ran: fewer than RUNS when another run, as long
+    as the longest so far, would pass `deadline` (by default BUDGET seconds from now)."""
     adj: list[list[int]] = [[] for _ in range(size)]
     for a, b in edges:
         adj[a].append(b)
         adj[b].append(a)
     agree = [0] * len(edges)
     unconverged = runs = 0
-    deadline = time.monotonic() + BUDGET
+    if deadline is None:
+        deadline = time.monotonic() + BUDGET
+    longest = 0.0
     for seed in range(RUNS):
-        if seed and time.monotonic() > deadline:
+        started = time.monotonic()
+        if seed and started + longest > deadline:
             break
         runs += 1
         label, settled = propagate(adj, seed)
+        longest = max(longest, time.monotonic() - started)
         unconverged += not settled
         for i, (a, b) in enumerate(edges):
             agree[i] += label[a] == label[b]
@@ -254,13 +273,14 @@ def consensus(size: int, edges: list[tuple[int, int]]) -> tuple[list[list[int]],
 # --- the result --------------------------------------------------------------------------------
 
 def split(vault: Path, workspace: str) -> dict:
+    deadline = time.monotonic() + BUDGET                  # the whole call, reading the vault included
     ws = check_topic(vault, workspace)
     g = build(vault, ws)
     ws_rel = g["workspace"]
     paths = sorted(g["nodes"], key=lambda p: (nfc(p), p))         # the order every run starts from
     pos = {p: i for i, p in enumerate(paths)}
     edges = sorted((min(pos[a], pos[b]), max(pos[a], pos[b])) for a, b in g["edges"])
-    groups, unconverged, runs = consensus(len(paths), edges)
+    groups, unconverged, runs = consensus(len(paths), edges, deadline)
     degree = Counter(v for e in edges for v in e)
     group_of = {v: i for i, members in enumerate(groups) for v in members}
     internal_of: Counter = Counter()
@@ -272,18 +292,23 @@ def split(vault: Path, workspace: str) -> dict:
             external_of[group_of[a]] += 1
             external_of[group_of[b]] += 1
     everyone = frozenset(range(len(paths)))
-    as_sets = {frozenset(m) for m in groups}
+    index_of = {frozenset(m): i for i, m in enumerate(groups)}
+
+    def score(i: int) -> float:
+        total = internal_of[i] + external_of[i]
+        return internal_of[i] / total if total else 0.0
 
     candidates, weaker = [], []
     for i, members in enumerate(groups):
         if len(members) < MIN_SIZE or len(members) > MAX_SHARE * len(paths):
             continue
-        # Two halves that are each other's complement: report one (the one holding the first
-        # note), not mirror images of the same split.
-        if 2 * len(members) == len(paths) and 0 not in members and everyone - set(members) in as_sets:
+        cohesion = score(i)
+        # Two halves that are each other's complement are one split: report the more cohesive
+        # half (on a tie, the one holding the first note), not mirror images.
+        other = index_of.get(everyone - set(members)) if 2 * len(members) == len(paths) else None
+        if other is not None and (score(other), 0 in groups[other]) > (cohesion, 0 in members):
             continue
         internal, external = internal_of[i], external_of[i]
-        cohesion = internal / (internal + external) if internal + external else 0.0
         if cohesion < MIN_WEAK_COHESION:
             continue
         rows = []
