@@ -400,23 +400,6 @@ c.p.terminate()
 c.p.wait(30)
 check(ends(log) == 1, "SIGTERM runs the pending end")
 
-v, env = sync_env("sync-two", DEVWB_APP_IDLE_MINUTES="10", STUB_MODE="slow")
-log = Path(env.pop("_log"))
-cs = [Client(env), Client(env)]
-for i, c in enumerate(cs):
-    c.ask(call(1, "write_note", path=f"Resources/T{i}.md", content="t\n", version=None))
-threads = [threading.Thread(target=c.close) for c in cs]
-for t in threads:
-    t.start()
-for t in threads:
-    t.join()
-spans: dict[str, list[float]] = {}
-for a, pid, t, what in events(log):
-    if a == "end":
-        spans.setdefault(pid, []).append(t)
-iv = sorted(tuple(s) for s in spans.values())
-check(len(iv) == 2 and all(len(s) == 2 for s in iv) and iv[0][1] <= iv[1][0],
-      "two servers on one vault never run end at the same time", str(iv))
 
 v, env = sync_env("sync-fail", STUB_MODE="fail")
 log = Path(env.pop("_log"))
@@ -918,6 +901,98 @@ check({"rename_note", "delete_note"} <= set(tools_now)
       and all("confirm" in tools_now[t]["description"] for t in ("rename_note", "delete_note"))
       and all("dry_run" in tools_now[t]["inputSchema"]["properties"] for t in ("rename_note", "delete_note")),
       "both tools are listed, with a dry_run option and the confirm-first rule in their descriptions")
+
+section("vault lock")
+HOLD = """
+import sys
+sys.path.insert(0, sys.argv[1])
+import vault_lock
+from pathlib import Path
+with vault_lock.locked(Path(sys.argv[2]), who="rename"):
+    print("held", flush=True)
+    sys.stdin.readline()
+"""
+
+
+def hold(vault_: Path) -> subprocess.Popen:
+    h = subprocess.Popen([PY, "-c", HOLD, str(ROOT / "hooks"), str(vault_.resolve())], stdin=subprocess.PIPE,
+                         stdout=subprocess.PIPE, text=True, env=BASE_ENV)
+    assert h.stdout.readline().strip() == "held"        # the barrier: it holds the lock now
+    return h
+
+
+def release(h: subprocess.Popen) -> None:
+    h.communicate("\n", timeout=30)
+
+
+v = make_vault("lock")
+(v / "Projects/Alpha/.vault-config.json").write_text('{"project": "alpha", "topics": {}}')
+h = hold(v)
+try:
+    r = session([INIT, call(1, "write_note", path="Resources/Locked.md", content="x\n", version=None)],
+                env={**vault_env(v), "DEVWB_LOCK_WAIT": "0.4"})
+    check(r[1]["result"]["isError"] and f"vault busy: held by pid {h.pid} (rename)" in text(r[1])
+          and not (v / "Resources" / "Locked.md").exists(),
+          "write_note refuses after its wait while another process holds the vault lock, naming the holder", text(r[1]))
+finally:
+    release(h)
+
+h = hold(v)
+c = Client({**vault_env(v), "DEVWB_APP_IDLE_MINUTES": "10"})
+c.ask(call(1, "read_note", path="Resources/Note.md"))          # the first call pulls, before the lock matters
+c.p.stdin.write(json.dumps(call(2, "write_note", path="Resources/Waited.md", content="x\n", version=None)) + "\n")
+c.p.stdin.flush()
+release(h)                                                      # the write is waiting for it or has not started: either way it goes through
+r2 = json.loads(c.p.stdout.readline())
+check(not r2["result"]["isError"] and (v / "Resources" / "Waited.md").exists(),
+      "write_note waits for the lock another process holds, then writes", text(r2))
+c.close()
+
+# A sync does not take the vault lock: its hooks do, inside the session-end lock. In-process, with the
+# real CLI, under the test's own HOME.
+saved_env = dict(os.environ)
+os.environ.update({"HOME": str(HOME), "XDG_STATE_HOME": str(TMP / "state"), "DEVWB_VAULT": str(v),
+                   "DEVWB_LOCK_WAIT": "0.4"})
+try:
+    (v / "Projects/Alpha/TopicIndex.md").unlink(missing_ok=True)      # an earlier close-out maintained it
+    h = hold(v)
+    try:
+        t0 = time.monotonic()
+        ok, said = srv.SYNC.run(v, "end")
+        waited = time.monotonic() - t0
+    finally:
+        release(h)
+    check(ok and "index maintenance: skipped, vault busy: held by pid" in said and not (v / "Projects/Alpha/TopicIndex.md").exists()
+          and waited < 20, "a sync runs while another process holds the vault lock, and its maintain skips with the warning",
+          f"{ok} {said!r} {waited:.1f}s")
+    ok, said = srv.SYNC.run(v, "end")
+    check(ok and (v / "Projects/Alpha/TopicIndex.md").exists(), "and the next one maintains", f"{ok} {said!r}")
+finally:
+    os.environ.clear()
+    os.environ.update(saved_env)
+
+# The CLI the tools run inherits the app's lock: with a 1 s cap, a tool that waited on its own parent would fail.
+v = make_vault("lock-inherit")
+(v / "TasksArchive.md").write_text("# Tasks Archive\n")
+r = session([INIT,
+             call(1, "rename_note", path="Resources/Note.md", new_path="Resources/Renamed.md"),
+             call(2, "closeout", workspace="Projects/Alpha",
+                  request={"date": "2026-12-01", "headline": "inherits", "archive": "lock inherited"})],
+            env={**vault_env(v), "DEVWB_LOCK_WAIT": "1"}, timeout=120)
+check(not r[1]["result"]["isError"] and (v / "Resources" / "Renamed.md").exists() and not (v / "Resources" / "Note.md").exists(),
+      "rename_note completes under the app's lock through the real CLI", text(r[1]))
+check(not r[2]["result"]["isError"] and (v / "Projects/Alpha/Log/2026-12-01.md").is_file(),
+      "closeout completes under the app's lock through the real CLI", text(r[2]))
+v = make_vault("lock-inherit-delete")
+for cmd in (["init", "-q", "-b", "main"], ["add", "-A"], ["commit", "-qm", "init"]):
+    subprocess.run(["git", "-C", str(v), *cmd], check=True, env={**os.environ, **BASE_ENV})
+r = session([INIT, call(1, "delete_note", path="Resources/Note.md")], env={**vault_env(v), "DEVWB_LOCK_WAIT": "1"}, timeout=120)
+check(not r[1]["result"]["isError"] and not (v / "Resources" / "Note.md").exists(),
+      "delete_note completes under the app's lock through the real CLI", text(r[1]))
+lockdir = HOME / ".local" / "state" / "dev-workbook" / "locks"
+check(any(lockdir.glob("vault-*.lock")), "the lock file is the shared one under HOME's state dir")
+check(not list((TMP / "state").rglob("app-*.lock")) and not list((HOME / ".local").rglob("app-*.lock")),
+      "no app-*.lock file is created")
 
 section("closeout pushes at once (real hooks, bare remote)")
 v = make_vault("push")

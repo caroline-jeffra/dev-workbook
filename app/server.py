@@ -28,6 +28,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path[:0] = [str(ROOT / "hooks"), str(ROOT / "scripts")]
 
 import dev_workbook_paths as paths  # noqa: E402
+import vault_lock  # noqa: E402
 import vault_maintain  # noqa: E402
 import vault_settings  # noqa: E402
 import vault_spool  # noqa: E402
@@ -61,14 +62,20 @@ class ToolError(Exception):
     """A refusal or failure the model should see as the tool's result, not a protocol error."""
 
 
-def cli(*args: str, stdin: str | None = None, on_timeout: str = "") -> subprocess.CompletedProcess:
+def cli(*args: str, stdin: str | None = None, on_timeout: str = "",
+        lock: "VaultLock | None" = None) -> subprocess.CompletedProcess:
     """Run the plugin's own CLI with the interpreter running this server (DEVWB_APP_CLI, an
-    executable, replaces it: the tests' stub). `on_timeout` is added to the error when it times out."""
+    executable, replaces it: the tests' stub). `on_timeout` is added to the error when it times out.
+    Inside `with VaultLock(v) as lock`, pass `lock`: the CLI inherits the lock's descriptor, so the
+    writers it runs (rename, delete, closeout and the hooks under it) take no second wait for it."""
     override = os.environ.get("DEVWB_APP_CLI", "").strip()
     argv = [override] if override else [sys.executable, str(CLI)]
+    extra: dict = {}
+    if lock is not None:
+        extra["env"], extra["pass_fds"] = lock.held.child_args()
     try:
         return subprocess.run([*argv, *args], input=stdin, capture_output=True,
-                              text=True, timeout=CLI_TIMEOUT, cwd=str(ROOT))
+                              text=True, timeout=CLI_TIMEOUT, cwd=str(ROOT), **extra)
     except subprocess.TimeoutExpired:
         raise ToolError(f"dev-workbook {args[0]} timed out after {CLI_TIMEOUT}s{on_timeout}") from None
     except (OSError, ValueError) as e:      # ValueError: a NUL byte or other bad argument
@@ -207,45 +214,35 @@ def read_note(args: dict) -> dict:
 
 # Rewritten by the session-end maintenance; an edit would be lost.
 GENERATED = {"topicindex.md", "ticketsindex.md", "threadsindex.md", "decisionsindex.md"}
-LOCK_STALE = 300          # seconds before another process's lock counts as abandoned: above CLI_TIMEOUT
 LOCK_WAIT = 30
 
 
 class VaultLock:
-    """Exclusive across processes: Desktop starts more than one server, and each takes this
-    around its writes and syncs. A lock older than LOCK_STALE is a crashed holder's, and is taken."""
+    """The shared vault lock (hooks/vault_lock.py): Desktop starts more than one server, and each
+    takes it around its writes, as do the CLI scripts and the hooks. A busy lock is refused after
+    LOCK_WAIT seconds with the holder named. The syncs do not take it: the hooks they run take the
+    session-end lock first and the vault lock inside it, and that order is the only one."""
 
     def __init__(self, v: Path):
-        state = os.environ.get("XDG_STATE_HOME", "").strip() or str(Path.home() / ".local" / "state")
-        key = hashlib.sha256(str(v).encode()).hexdigest()[:16]
-        self.path = Path(state) / "dev-workbook" / f"app-{key}.lock"
+        self.v = v
+        self._cm = None
+        self.held = None
 
     def __enter__(self) -> "VaultLock":
-        import time
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        deadline = time.monotonic() + LOCK_WAIT
-        while True:
-            try:
-                fd = os.open(self.path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
-                os.write(fd, str(os.getpid()).encode())
-                os.close(fd)
-                return self
-            except FileExistsError:
-                try:
-                    if time.time() - self.path.lstat().st_mtime > LOCK_STALE:
-                        self.path.unlink()
-                        continue
-                except FileNotFoundError:
-                    continue
-                if time.monotonic() > deadline:
-                    raise ToolError("the vault is busy (another dev-workbook process holds its lock); try again") from None
-                time.sleep(0.1)
-
-    def __exit__(self, *_exc: object) -> None:
+        cm = vault_lock.locked(self.v, LOCK_WAIT, who="app")
         try:
-            self.path.unlink()
-        except FileNotFoundError:
-            pass
+            self.held = cm.__enter__()
+        except vault_lock.Busy as e:
+            raise ToolError(str(e)) from None
+        except OSError as e:
+            raise ToolError(f"could not take the vault lock: {e.strerror or e}") from None
+        self._cm = cm
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        cm, self._cm, self.held = self._cm, None, None
+        if cm is not None:
+            cm.__exit__(*exc)
 
 
 def writable(v: Path) -> None:
@@ -458,8 +455,8 @@ def rename_note(args: dict) -> dict:
                         "exact spelling, or git would track two folders")
     flags = ["--dry-run"] if dry else []
     try:
-        with VaultLock(v):
-            r = cli("rename", "--vault", str(v), *flags, src, dst,
+        with VaultLock(v) as lock:
+            r = cli("rename", "--vault", str(v), *flags, src, dst, lock=lock,
                     on_timeout="; the note may have moved with its links not all rewritten: call rename_note "
                                "again with dry_run to check")
     except ToolError:
@@ -584,7 +581,7 @@ def scan_workspace(args: dict) -> dict:
     flags = ["--workspace", scan_target(v, args["workspace"])] if args.get("workspace") not in (None, "") else []
     # Read-only, and it never marks the vault as written. It runs under this server's `busy` (the
     # caller), so this server's own sync cannot run mid-scan, but not under the cross-process
-    # VaultLock: a scan can take 90 s, and another server's write waits only LOCK_WAIT for that
+    # vault lock: a scan can take 90 s, and another server's write waits only LOCK_WAIT for that
     # lock. A write or sync elsewhere mid-scan at worst shows a passing stale-index or stale-meta.
     r = cli("scan", "--vault", str(v), *flags)
     if r.returncode != 0:
@@ -617,12 +614,12 @@ def delete_note(args: dict) -> dict:
         if dry:
             return {"path": norm, "said": f"would sync the vault first ({quote(norm)} has changes from this session "
                                           "that are not committed yet), then try to delete it. The delete can still be refused after the sync, for instance while other notes link to it"}
-        state = SYNC.end_now(v)         # outside VaultLock: the sync takes it
+        state = SYNC.end_now(v)         # outside VaultLock: the hooks the sync runs take it
         if not committed(v, norm):
             raise ToolError(f"{quote(norm)} is not committed yet, so it cannot be deleted: {state}")
     try:
-        with VaultLock(v):
-            r = cli("delete", "--vault", str(v), *(["--dry-run"] if dry else []), norm,
+        with VaultLock(v) as lock:
+            r = cli("delete", "--vault", str(v), *(["--dry-run"] if dry else []), norm, lock=lock,
                     on_timeout=f"; the deletion may be staged: undo it with "
                                f"`git restore --staged --worktree -- {shlex.quote(norm)}` in the vault")
     except ToolError:
@@ -666,8 +663,8 @@ def closeout(args: dict) -> str:
     if not isinstance(request, dict):
         raise ToolError("`request` must be an object with at least `date` and `headline`")
     writable(v)
-    with VaultLock(v):
-        r = cli("closeout", "--vault", str(v), "--workspace", ws, stdin=json.dumps(request))
+    with VaultLock(v) as lock:
+        r = cli("closeout", "--vault", str(v), "--workspace", ws, stdin=json.dumps(request), lock=lock)
     if r.returncode != 0:
         raise ToolError(f"closeout wrote nothing: {(r.stderr or r.stdout).strip()}")
     # Pushed now, not after the idle wait: a quitting app may not give the server time.
@@ -727,7 +724,7 @@ class Sync:
     Desktop keeps the server alive for the whole app session, so the pull repeats once it is
     PULL minutes old; a write schedules `end` after IDLE quiet minutes (any call resets that), and
     stdin closing or SIGTERM (the app quitting) runs a pending `end`. Everything that touches the
-    vault runs one call at a time (`busy`), and syncs hold the cross-process VaultLock.
+    vault runs one call at a time (`busy`); the syncs' hooks take the cross-process vault lock themselves.
     """
 
     def __init__(self) -> None:
@@ -743,8 +740,7 @@ class Sync:
 
     def run(self, v: Path, *args: str) -> tuple[bool, str]:
         try:
-            with VaultLock(v):
-                r = cli(*args)
+            r = cli(*args)      # no vault lock here: the hooks take it inside the session-end lock
         except ToolError as e:
             return False, str(e)
         return r.returncode == 0, (r.stdout + ("\n" + r.stderr if r.returncode else "")).strip()
