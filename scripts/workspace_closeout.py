@@ -34,7 +34,8 @@ hook made no commit (its reason is printed above).
 A workspace found only by repo name (match=basename: another checkout holds the indexed path) is
 refused before any write, in every sync mode: confirm it, then pass it as `--workspace`.
 
-Exit 0 when done; 3 with a one-line reason, before any write, when it refuses. The reason starts
+Exit 0 when done; 1 with `closeout: vault busy: ...` (nothing written) when another process holds the
+vault lock for the whole DEVWB_LOCK_WAIT (60 s by default); 3 with a one-line reason, before any write, when it refuses. The reason starts
 with `input:` (the request is malformed: fix it and rerun) or `workspace:` / `archive:` (the vault
 is not in a state this command writes).
 """
@@ -54,6 +55,7 @@ from pathlib import Path, PurePosixPath
 HOOKS = Path(__file__).resolve().parent.parent / "hooks"
 sys.path.insert(0, str(HOOKS))
 
+import vault_lock  # noqa: E402
 import vault_maintain  # noqa: E402
 import vault_spool  # noqa: E402
 import workspace_brief  # noqa: E402
@@ -553,15 +555,20 @@ def run(argv: list[str]) -> list[str]:
         raise Refusal(f"{workspace} was found only by repo name (match=basename); confirm it, then pass --workspace {workspace}")
     vault = Path(out["vault"])
     background = out["background"] == "yes"
-    steps = plan(vault, workspace, req, background, opts["dry_run"])
+    # The plan reads the notes the writes replace, so one lock covers both: a rename in flight is
+    # waited for, then planned from. A dry run and a background session write no vault note.
+    guard = (contextlib.nullcontext() if opts["dry_run"] or background
+             else vault_lock.locked(vault, who="closeout"))
     lines, changed = [], False
-    for rel, path, old, new, detail in steps:
-        status = "created" if old is None else ("unchanged" if new == old else "merged")
-        changed = changed or status != "unchanged"
-        if status != "unchanged" and not opts["dry_run"]:
-            vault_spool.write_atomic(path, new.encode("utf-8", errors="surrogateescape"))
-        lines.append(" ".join([rel if " " not in rel else json.dumps(rel), status, *detail,
-                               *(["dry-run"] if opts["dry_run"] else [])]))
+    with guard:
+        steps = plan(vault, workspace, req, background, opts["dry_run"])
+        for rel, path, old, new, detail in steps:
+            status = "created" if old is None else ("unchanged" if new == old else "merged")
+            changed = changed or status != "unchanged"
+            if status != "unchanged" and not opts["dry_run"]:
+                vault_spool.write_atomic(path, new.encode("utf-8", errors="surrogateescape"))
+            lines.append(" ".join([rel if " " not in rel else json.dumps(rel), status, *detail,
+                                   *(["dry-run"] if opts["dry_run"] else [])]))
     if opts["commit"]:
         lines += ["commit=none dry-run"] if opts["dry_run"] else commit(vault, out, changed)
     return lines
@@ -573,6 +580,9 @@ def main(argv: list[str]) -> int:
     except Refusal as e:
         print(f"closeout: {e.kind}: {e}", file=sys.stderr)
         return 3
+    except vault_lock.Busy as e:
+        print(f"closeout: {e}", file=sys.stderr)
+        return 1
     except OSError as e:
         print(f"closeout: {type(e).__name__}: {e}", file=sys.stderr)
         return 1

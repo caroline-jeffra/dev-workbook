@@ -50,6 +50,7 @@ from typing import Callable, Iterator
 if str(Path(__file__).resolve().parent) not in sys.path:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+import vault_lock  # noqa: E402
 import vault_settings  # noqa: E402
 
 # ---------------------------------------------------------------- frontmatter
@@ -362,6 +363,7 @@ def topics_for(cfg: Config, title: str, body: str, limit: int = 6) -> list[str]:
 # is for the run that never ends (a pathological note, a bad topic pattern), which would hold
 # session-end's lock, keep that session's push from running and stall the next session start.
 RUN_BUDGET = 10.0
+LOCK_WAIT = 20.0      # how long a maintain waits for the vault lock before it skips
 # One topic pattern against one note.
 PATTERN_BUDGET = 0.25
 
@@ -1740,15 +1742,24 @@ def main(argv: list[str] | None = None) -> int:
 
     total: list[str] = []
     try:
-        with time_limit(RUN_BUDGET):
-            total = maintain_all(vault)
-    except Overrun:
-        # Every write is atomic, so stopping part-way leaves each note either old or new. Lines
-        # starting `vault-maintain: warning:` are relayed to the next session start.
-        print(f"vault-maintain: warning: stopped after {RUN_BUDGET:g}s, so some indexes may be "
-              "stale; a vault note or topic pattern is unusually slow to process")
-    except Exception as exc:                           # noqa: BLE001 - fail open
-        print(f"vault-maintain: {exc}", file=sys.stderr)
+        # The vault lock is taken before the time budget starts: waiting for it is not maintaining.
+        with vault_lock.locked(vault, LOCK_WAIT, who="maintain"):
+            try:
+                with time_limit(RUN_BUDGET):
+                    total = maintain_all(vault)
+            except Overrun:
+                # Every write is atomic, so stopping part-way leaves each note either old or new. Lines
+                # starting `vault-maintain: warning:` are relayed to the next session start.
+                print(f"vault-maintain: warning: stopped after {RUN_BUDGET:g}s, so some indexes may be "
+                      "stale; a vault note or topic pattern is unusually slow to process")
+            except Exception as exc:                   # noqa: BLE001 - fail open
+                print(f"vault-maintain: {exc}", file=sys.stderr)
+    except vault_lock.Busy as exc:
+        print(f"vault-maintain: warning: skipped, {one_line(str(exc), 200)}")
+        return 0
+    except OSError as exc:
+        print(f"vault-maintain: warning: skipped, could not take the vault lock: {one_line(str(exc), 200)}")
+        return 0
 
     warnings = [m for m in total if ": warning: " in m]
     for m in warnings:
