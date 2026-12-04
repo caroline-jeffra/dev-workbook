@@ -26,6 +26,10 @@ work through. `--lint --count` prints only the number of findings.
 With `--claim`, it only records this plugin's version in the vault (see "Stale-session guard"
 below) — the SessionStart hook runs it so the record lands before any older session exits.
 
+A maintain run (not `--lint`, `--claim`) holds the vault lock (vault_lock.py) while it writes, taken
+before its time budget starts. If another writer holds it for 20 seconds, the run skips with one
+`vault-maintain: warning:` line and the next session end tries again.
+
 A workspace opts in by containing a `.vault-config.json`. Workspaces without
 one are ignored entirely, so this is safe to run across a mixed vault where
 most projects still use the old flat layout.

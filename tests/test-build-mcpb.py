@@ -58,7 +58,7 @@ check(srv["type"] == "python" and srv["entry_point"] in names
 check({t["name"] for t in m.get("tools", [])} >= {"guide", "list_workspaces", "workspace_brief", "read_note",
                                                    "write_note", "closeout"}, "the manifest lists the server's tools")
 check(m.get("compatibility", {}).get("runtimes", {}).get("python") == ">=3.9", "it asks for Python 3.9 or newer")
-for need in ("bin/dev-workbook", "hooks/session-end.sh", "hooks/vault_spool.py", "scripts/workspace_closeout.py",
+for need in ("bin/dev-workbook", "hooks/session-end.sh", "hooks/vault_spool.py", "hooks/vault_lock.py", "scripts/workspace_closeout.py",
              "skills/manage-project-workspaces/reference/app-surface.md", ".claude-plugin/plugin.json", "LICENSE"):
     check(need in names, f"it bundles {need}")
 check(not any("__pycache__" in n or n.endswith((".pyc", ".DS_Store")) or n.startswith(("tests/", "docs/", ".git/"))

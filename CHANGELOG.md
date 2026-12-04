@@ -14,6 +14,13 @@ are minor.
 
 ## [Unreleased]
 
+### Changed
+
+- **One vault lock for every writer.** The CLI's rename and delete lock (a temp-dir file keyed by path) and the desktop app's own lock (an `O_EXCL` file counted abandoned after 300 seconds) did not know about each other, and maintenance and the session-end commit took neither, so an app write or a close-out could interleave with a rename, a session end could rewrite a note from a stale read mid-rename, and the commit could snapshot a half-done rename and push it. Now rename, delete, `qualify`, `closeout`, the app's tools, the spool merge, maintenance and the commit step all take one exclusive `flock` on `~/.local/state/dev-workbook/locks/vault-<device>-<inode>.lock`. It is keyed by the vault folder's device and inode, so a symlink or a case variant of the path names the same lock; it is never stale-broken (a holder that dies releases it, a live one keeps it); and a busy lock is reported with its holder, `vault busy: held by pid 123 (rename) since 14:02; retry`. A holder passes the lock to the CLI it starts by file descriptor, so the app's tools and a close-out's commit do not wait on themselves. Scripts wait up to 60 seconds (`DEVWB_LOCK_WAIT`, which also caps every shorter wait) and the app's tools 30; maintenance (20 seconds), the spool merge (10; at most 3 at session start) and the commit (10; at most 3 at session start) skip with one line instead, and the next session end retries. The session-end lock is taken first, then the vault lock.
+- `vault-push.sh` has a commit phase and a push phase (`vault-push.sh commit`, `vault-push.sh push`; with no argument, both), so a network push never holds the vault lock. Its output and exit status are otherwise unchanged.
+- **The app's `start` and `end` syncs no longer hold the app lock**: the hooks they run take the session-end lock and the vault lock themselves.
+- Old and new versions do not share a lock, so a session still running 3.19.x does not exclude a 3.20 one until it ends.
+
 ## [3.19.0] — 2026-12-04
 
 ### Added
