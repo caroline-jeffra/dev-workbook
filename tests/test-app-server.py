@@ -704,6 +704,15 @@ h = hint(hv, "Resources/Old Copy.md", "dup-name", "a second copy — delete it")
 check(h.startswith("delete_note:") and "uncommitted" in h and "link" in h,
       "a Resources/ note to delete gets delete_note, with the refusals it can still meet", h)
 check(srv.fold("\u01f0") == unicodedata.normalize("NFC", srv.fold("\u01f0")), "the app's fold is NFC after casefold")
+h = hint(hv, "Projects/Kitchen/TopicIndex.md", "index-blocked")
+check(h.startswith(srv.ONLY_AGENT) and "not generated" in h and "edits would be lost" not in h,
+      "index-blocked says the file is not generated, not that edits would be lost", h)
+h = hint(hv, "Projects/", "no-index")
+check(h.startswith("write_note:") and "WorkspaceIndex.md" in h, "no-index offers to create the index", h)
+h = hint(hv, "Projects/WorkspaceIndex.md", "topic-row-missing-folder")
+check("Overview.md" in h and srv.ONLY_AGENT in h and "remove or correct the row" in h,
+      "a missing-folder finding says the folder or the row may be what is wrong", h)
+check("add a row" in hint(hv, "Projects/WorkspaceIndex.md", "no-index-row"), "no-index-row says to add a row")
 
 
 class NoLock:
