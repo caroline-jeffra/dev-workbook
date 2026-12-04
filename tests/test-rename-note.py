@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import atexit
 import os
 import shutil
 import subprocess
@@ -16,6 +17,10 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 
 import rename_note as rn  # noqa: E402
+
+_HOME = tempfile.mkdtemp(prefix="dev-workbook-home.")   # a private home: the vault lock file lives under it
+os.environ["HOME"] = _HOME
+atexit.register(shutil.rmtree, _HOME, True)
 
 PASS = 0
 FAIL: list[str] = []

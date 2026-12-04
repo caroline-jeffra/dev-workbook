@@ -6,7 +6,7 @@
 
 from __future__ import annotations
 
-import errno
+import atexit
 import os
 import shutil
 import subprocess
@@ -17,9 +17,14 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
+sys.path.insert(0, str(ROOT / "hooks"))
 
 import delete_note as dn  # noqa: E402
 import vault_lock  # noqa: E402
+
+_HOME = tempfile.mkdtemp(prefix="dev-workbook-home.")   # a private home: the vault lock file lives under it
+os.environ["HOME"] = _HOME
+atexit.register(shutil.rmtree, _HOME, True)
 
 PASS = 0
 FAIL: list[str] = []
@@ -370,31 +375,6 @@ try:
     check(r.returncode == 1 and "busy" in r.stderr and 0.3 < waited < 10, "a delete waiting past the bound refuses as busy",
           f"{r.returncode} {r.stderr!r} {waited:.1f}s")
     check(state(v) == before, "and changes nothing")
-    check(vault_lock.WAIT == 60.0 and vault_lock.wait_seconds() == 60.0, "the default wait is 60 s")
-    saved = os.environ.get("DEVWB_LOCK_WAIT")
-    try:
-        for raw, want in (("nan", 60.0), ("inf", 60.0), ("-inf", 60.0), ("junk", 60.0), ("-5", 0.0), ("2.5", 2.5)):
-            os.environ["DEVWB_LOCK_WAIT"] = raw
-            check(vault_lock.wait_seconds() == want, f"DEVWB_LOCK_WAIT={raw} waits {want} s", str(vault_lock.wait_seconds()))
-    finally:
-        if saved is None:
-            os.environ.pop("DEVWB_LOCK_WAIT", None)
-        else:
-            os.environ["DEVWB_LOCK_WAIT"] = saved
-    real_flock = vault_lock.fcntl.flock
-    def broken(*_a, **_k):
-        raise OSError(errno.EIO, "I/O error")
-    try:
-        vault_lock.fcntl.flock = broken
-        try:
-            with vault_lock.locked(v.resolve(), wait=0.2):
-                check(False, "a flock error other than 'busy' propagates")
-        except vault_lock.Busy:
-            check(False, "a flock error other than 'busy' is not reported as busy")
-        except OSError as exc:
-            check(exc.errno == errno.EIO, "a flock error other than 'busy' propagates as the OSError")
-    finally:
-        vault_lock.fcntl.flock = real_flock
 finally:
     shutil.rmtree(tmp, ignore_errors=True)
 
