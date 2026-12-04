@@ -62,7 +62,7 @@ relay() {
 if [ -n "$locked" ]; then
   while IFS= read -r line; do
     [ -n "$line" ] && relay "$line"
-  done < <(apply_spool "$VAULT" "${DEVWB_SESSION_ID:-}")
+  done < <(apply_spool "$VAULT" "${DEVWB_SESSION_ID:-}" 10)
 fi
 
 # Maintenance stops itself after a time budget (vault_maintain.py) and says so in a warning line.

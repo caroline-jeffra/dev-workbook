@@ -63,6 +63,15 @@ left() {
   [ "$n" -gt 2 ] && echo "$n" || echo 2
 }
 
+# lock_wait — seconds this hook may wait for the vault lock: at most 3, and never past the same
+# 19-second mark, so a held lock cannot push the hook past its timeout.
+lock_wait() {
+  local n=$((19 - SECONDS))
+  [ "$n" -gt 3 ] && n=3
+  [ "$n" -lt 0 ] && n=0
+  echo "$n"
+}
+
 # --- Relay what the last session's exit had to say -----------------------------
 # Session-end output reaches no one, so vault-push.sh records its warnings and they are reported
 # here, once. Control characters are stripped: the text ends up in the agent's context.
@@ -85,7 +94,7 @@ leftover=""
 load_unmanaged "$VAULT"
 if [ -n "$(git --literal-pathspecs -C "$VAULT" status --porcelain -- "${OWNED_ROOTS[@]}" ${UNMANAGED_DIRS[@]+"${UNMANAGED_DIRS[@]}"} 2>/dev/null)" ]; then
   before="$(git -C "$VAULT" rev-parse HEAD 2>/dev/null)"
-  said="$(DEVWB_PUSH_TIMEOUT="$(left)" DEVWB_NO_RELAY=1 bash "$(dirname "$0")/vault-push.sh" </dev/null 2>/dev/null \
+  said="$(DEVWB_PUSH_TIMEOUT="$(left)" DEVWB_COMMIT_LOCK_WAIT="$(lock_wait)" DEVWB_NO_RELAY=1 bash "$(dirname "$0")/vault-push.sh" </dev/null 2>/dev/null \
     | sed 's/^dev-workbook: //' | tr '\n' ' ' | tr -d '\000-\037')"
   if [ "$(git -C "$VAULT" rev-parse HEAD 2>/dev/null)" != "$before" ]; then
     leftover="Committed vault changes that were not yet committed (left by an earlier session, or made outside one)."
@@ -130,7 +139,7 @@ fi
 # this session's exit commits the result.
 spooled=""
 if [ -n "$locked" ]; then
-  spooled="$(apply_spool "$VAULT" | tr '\n' ' ' | tr -d '\000-\037')"
+  spooled="$(apply_spool "$VAULT" "" "$(lock_wait)" | tr '\n' ' ' | tr -d '\000-\037')"
   spooled="${spooled% }"
 fi
 

@@ -42,6 +42,7 @@ from pathlib import Path, PurePosixPath
 if str(Path(__file__).resolve().parent) not in sys.path:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+import vault_lock  # noqa: E402
 import vault_settings  # noqa: E402
 
 # Plus any folder the vault's .dev-workbook.json lists as unmanaged and this machine approved
@@ -356,8 +357,9 @@ def apply_spool(vault: Path, spool: Path, meta: dict, keep: bool = False) -> lis
     return msgs
 
 
-def apply(vault: Path, ending: str | None = None) -> list[str]:
-    """Merge every finished spool for this vault in. Returns lines worth reporting."""
+def apply(vault: Path, ending: str | None = None, wait: float = 10.0) -> list[str]:
+    """Merge every finished spool for this vault in, under the vault lock (waiting up to `wait`
+    seconds; a busy lock leaves every spool for the next session end). Returns lines worth reporting."""
     root = spool_root()
     if not root.is_dir() or not vault.is_dir():
         return []
@@ -377,14 +379,18 @@ def apply(vault: Path, ending: str | None = None) -> list[str]:
             due.append((spool, meta, idle_only))
     if not due:
         return []
-    what = busy(vault)
-    if what:
-        return [f"vault has {what} in progress — {len(due)} background session spool(s) left "
-                f"unapplied until it is finished."]
-    msgs = []
-    for spool, meta, idle_only in due:
-        msgs.extend(apply_spool(vault, spool, meta, keep=idle_only))
-    return msgs
+    try:
+        with vault_lock.locked(vault, wait, who="spool apply"):
+            what = busy(vault)
+            if what:
+                return [f"vault has {what} in progress — {len(due)} background session spool(s) left "
+                        f"unapplied until it is finished."]
+            msgs = []
+            for spool, meta, idle_only in due:
+                msgs.extend(apply_spool(vault, spool, meta, keep=idle_only))
+            return msgs
+    except vault_lock.Busy as exc:
+        return [f"{len(due)} background session spool(s) left unapplied for the next session end: {exc}"]
 
 
 def pending(vault: Path) -> list[str]:
@@ -410,11 +416,19 @@ def pending(vault: Path) -> list[str]:
 
 
 def main(argv: list[str] | None = None) -> int:
-    """vault_spool.py stage VAULT PATH | apply VAULT [SESSION] | list VAULT"""
+    """vault_spool.py stage VAULT PATH | apply VAULT [SESSION] [--wait SECONDS] | list VAULT"""
     args = list(sys.argv[1:] if argv is None else argv)
     if len(args) < 2 or args[0] not in ("stage", "apply", "list"):
         print(main.__doc__, file=sys.stderr)
         return 2
+    wait = 10.0
+    if "--wait" in args:                       # apply only: seconds to wait for the vault lock
+        i = args.index("--wait")
+        try:
+            wait = max(float(args[i + 1]), 0.0)
+        except (IndexError, ValueError):
+            pass
+        del args[i:i + 2]
     cmd, vault = args[0], Path(args[1])
     if cmd == "stage":
         if len(args) != 3:
@@ -428,7 +442,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"dev-workbook: {msg}", file=sys.stderr)
         return 0
     try:
-        out = apply(vault, args[2] if len(args) > 2 else None) if cmd == "apply" else pending(vault)
+        out = apply(vault, args[2] if len(args) > 2 else None, wait) if cmd == "apply" else pending(vault)
     except Exception as exc:                   # a hook must never break the session
         out = [f"background session spool not applied: {exc}"] if cmd == "apply" else []
     for line in out:

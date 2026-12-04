@@ -373,4 +373,67 @@ rc=$?
 assert_eq 1 "$([ $((SECONDS - start)) -le 3 ] && echo 1 || echo 0)" 'net_git: a hung fetch is stopped at its deadline'
 assert_eq 1 "$([ "$rc" -ne 0 ] && echo 1 || echo 0)" 'net_git: and reports failure'
 
+# ---------------------------------------------------------------------------
+section 'The vault lock: the commit phase takes it, the push phase does not'
+# ---------------------------------------------------------------------------
+
+v="$(build_vault locked)"
+printf '# new\n' > "$v/Projects/locked.md"
+before="$(commit_ct "$v")"
+hold_vault_lock "$v"
+DEVWB_COMMIT_LOCK_WAIT=0.3 run_hook vault-push.sh "$v"
+release_vault_lock
+assert_eq 0 "$HOOK_RC" 'lock held elsewhere: exit 0'
+assert_eq "$before" "$(commit_ct "$v")" 'lock held elsewhere: nothing committed'
+assert_contains "$HOOK_OUT" 'another process holds the vault lock' 'lock held elsewhere: one line says why'
+assert_eq 1 "$(printf '%s\n' "$HOOK_OUT" | grep -c .)" 'lock held elsewhere: and only one line'
+assert_contains "$(cat "$v/.git/dev-workbook-warnings" 2>/dev/null)" 'vault lock' 'lock held elsewhere: the line is relayed to the next start'
+assert_eq "$(gitq "$v" rev-parse origin/main)" "$(gitq "$v" rev-parse HEAD)" 'lock held elsewhere: nothing pushed either'
+run_hook vault-push.sh "$v"
+assert_contains "$(tracked "$v")" 'Projects/locked.md' 'the next unlocked run commits'
+assert_eq "$(gitq "$v" rev-parse origin/main)" "$(gitq "$v" rev-parse HEAD)" 'and pushes'
+
+# The commit phase alone: 0 when the push may run, 1 when it declined, and never 75.
+v="$(build_vault phase-commit)"
+printf '# new\n' > "$v/Projects/phase.md"
+HOME="$TEST_TMP/home.$$" DEVWB_VAULT="$v" bash "$HOOKS/vault-push.sh" commit >/dev/null 2>&1
+assert_eq 0 "$?" 'the commit phase: exit 0 after committing'
+assert_contains "$(tracked "$v")" 'Projects/phase.md' 'the commit phase: it committed'
+assert_eq 1 "$(git -C "$v" rev-list --count '@{upstream}..HEAD')" 'the commit phase: and pushed nothing'
+HOME="$TEST_TMP/home.$$" DEVWB_VAULT="$v" bash "$HOOKS/vault-push.sh" push >/dev/null 2>&1
+assert_eq 0 "$(git -C "$v" rev-list --count '@{upstream}..HEAD')" 'the push phase: pushes it'
+v="$(build_vault phase-clean)"
+HOME="$TEST_TMP/home.$$" DEVWB_VAULT="$v" bash "$HOOKS/vault-push.sh" commit >/dev/null 2>&1
+assert_eq 0 "$?" 'the commit phase: exit 0 on a clean tree'
+v="$(build_vault phase-declined)"
+gitq "$v" checkout -q --detach
+printf '# new\n' > "$v/Projects/phase.md"
+HOME="$TEST_TMP/home.$$" DEVWB_VAULT="$v" bash "$HOOKS/vault-push.sh" commit >/dev/null 2>&1
+assert_eq 1 "$?" 'the commit phase: exit 1 when it declines (a detached HEAD)'
+v="$(build_vault phase-held)"
+printf '# new\n' > "$v/Projects/phase.md"
+hold_vault_lock "$v"
+HOME="$TEST_TMP/home.$$" DEVWB_VAULT="$v" bash "$HOOKS/vault-push.sh" commit >/dev/null 2>&1
+rc=$?
+release_vault_lock
+assert_eq 0 "$rc" 'the commit phase run directly does not take the lock itself, and never exits 75'
+
+# A push stranded by an earlier session is still retried on a clean tree.
+v="$(build_vault retry)"
+printf 'again\n' >> "$v/Projects/Note.md"; gitq "$v" commit -qam 'vault: session updates 2026-01-01'
+run_hook vault-push.sh "$v"
+assert_eq "$(gitq "$v" rev-parse origin/main)" "$(gitq "$v" rev-parse HEAD)" 'a clean tree still pushes earlier unpushed commits'
+
+# Without Python on PATH the commit still happens, unlocked.
+nopy="$TEST_TMP/nopy-bin"
+mkdir -p "$nopy"
+for c in bash sh env git cat date sed tr head mkdir rm mktemp sleep kill find grep dirname pkill wc printf uname basename awk cut sort; do
+  p="$(command -v "$c" 2>/dev/null)" && [ -x "$p" ] && ln -sf "$p" "$nopy/$c"
+done
+v="$(build_vault nopython)"
+printf '# new\n' > "$v/Projects/nopy.md"
+HOOK_OUT="$(env -i PATH="$nopy" HOME="$TEST_TMP/home.$$" DEVWB_VAULT="$v" "$nopy/bash" "$HOOKS/vault-push.sh" 2>&1)"
+assert_contains "$(tracked "$v")" 'Projects/nopy.md' 'with Python off PATH the commit still happens'
+assert_eq "$(gitq "$v" rev-parse origin/main)" "$(gitq "$v" rev-parse HEAD)" 'and the push'
+
 finish

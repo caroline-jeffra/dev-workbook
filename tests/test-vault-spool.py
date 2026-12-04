@@ -49,6 +49,7 @@ def section(title: str) -> None:
 
 TMP = Path(tempfile.mkdtemp(prefix="dev-workbook-spool."))
 os.environ["XDG_STATE_HOME"] = str(TMP / "state")
+os.environ["HOME"] = str(TMP / "home")     # the vault lock file lives under HOME
 os.environ.pop("CLAUDE_PID", None)
 DEAD_PID = None
 
@@ -333,6 +334,39 @@ Path(gitdir, "MERGE_HEAD").write_text("0" * 40 + "\n")
 msgs = vs.apply(v)
 check((v / "Projects/Alpha/Overview.md").read_text() == "old\n", "nothing is applied mid-merge")
 check(any("merge in progress" in m for m in msgs), "and that is reported", repr(msgs))
+
+# ---------------------------------------------------------------------------
+section("Apply under the vault lock")
+# ---------------------------------------------------------------------------
+
+import vault_lock  # noqa: E402
+
+v = vault("locked")
+(v / "Projects/Alpha/Overview.md").write_text("old\n")
+w = staged(v, "Projects/Alpha/Overview.md", "s-locked")
+w.write_text("from the background\n")
+holder = subprocess.Popen(
+    [sys.executable, "-c", "import sys; sys.path.insert(0, sys.argv[1]); import vault_lock; from pathlib import Path\n"
+     "with vault_lock.locked(Path(sys.argv[2]), who='rename'):\n print('held', flush=True); sys.stdin.readline()",
+     str(HOOKS), str(v)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+try:
+    check(holder.stdout.readline().strip() == "held", "another process holds the vault lock (barrier)")
+    msgs = vs.apply(v, None, 0.3)
+    check((v / "Projects/Alpha/Overview.md").read_text() == "old\n", "an apply under a held lock applies nothing")
+    check(spool("s-locked").exists() and (spool("s-locked") / "notes/Projects/Alpha/Overview.md").read_text() == "from the background\n",
+          "and keeps the spool")
+    check(len(msgs) == 1 and "left unapplied for the next session end" in msgs[0] and "vault busy" in msgs[0],
+          "and prints one line", repr(msgs))
+    r = subprocess.run([sys.executable, str(HOOKS / "vault_spool.py"), "apply", str(v), "", "--wait", "0.3"],
+                       capture_output=True, text=True)
+    check(r.returncode == 0 and r.stdout.count("\n") == 1 and "left unapplied" in r.stdout, "the CLI takes --wait", r.stdout + r.stderr)
+finally:
+    holder.communicate("\n", timeout=30)
+msgs = vs.apply(v)
+check((v / "Projects/Alpha/Overview.md").read_text() == "from the background\n", "the next apply, with the lock free, applies it", repr(msgs))
+check(vs.apply(v) == [], "and with nothing due takes no lock and says nothing")
+with vault_lock.locked(v):
+    check(vs.apply(v, None, 0.1) == [], "nothing due: a held lock is no reason for a line")
 
 shutil.rmtree(TMP, ignore_errors=True)
 print(f"\n{PASS} passed, {len(FAIL)} failed")

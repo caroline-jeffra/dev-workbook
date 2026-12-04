@@ -88,6 +88,30 @@ assert_contains "$(cat "$(gitq "$v" rev-parse --absolute-git-dir)/dev-workbook-w
 assert_eq "$(gitq "$v" rev-parse HEAD)" "$(remote_head "$v")" 'and the push still runs'
 
 # ---------------------------------------------------------------------------
+section 'A held vault lock: the session end skips what it cannot do and says so'
+# ---------------------------------------------------------------------------
+
+v="$(build_vault end-locked)"
+mkdir -p "$v/Projects/Alpha/Notes"
+printf '{"project": "alpha", "topics": {}}\n' > "$v/Projects/Alpha/.vault-config.json"
+printf -- '---\ntype: note\nstatus: reference\n---\n\n# A note\n' > "$v/Projects/Alpha/Notes/ANote.md"
+old="$(remote_head "$v")"
+before="$(commit_ct "$v")"
+hold_vault_lock "$v"
+DEVWB_LOCK_WAIT=0.3 run_hook session-end.sh "$v"
+release_vault_lock
+assert_eq 0 "$HOOK_RC" 'exit 0'
+assert_eq "$before" "$(commit_ct "$v")" 'nothing is committed while another process holds the vault lock'
+assert_eq "$old" "$(remote_head "$v")" 'and nothing is pushed'
+assert_contains "$HOOK_OUT" 'index maintenance: skipped, vault busy' 'maintain skips with its line'
+assert_contains "$HOOK_OUT" 'another process holds the vault lock' 'the commit skips with its line'
+assert_file_absent "$v/Projects/Alpha/TopicIndex.md" 'maintain wrote nothing'
+assert_file_absent "$(gitq "$v" rev-parse --absolute-git-dir)/dev-workbook-end.lock" 'the session-end lock is released'
+run_hook session-end.sh "$v"
+assert_contains "$(tracked "$v")" 'Projects/Alpha/TopicIndex.md' 'the next unlocked session end maintains and commits'
+assert_eq "$(gitq "$v" rev-parse HEAD)" "$(remote_head "$v")" 'and pushes'
+
+# ---------------------------------------------------------------------------
 section '--detach: returns at once, the push still lands'
 # ---------------------------------------------------------------------------
 
@@ -207,6 +231,26 @@ run_hook vault-pull.sh "$v"
 assert_file_exists "$v/Projects/Alpha/Notes/Orphan.md" 'session start applies an ended session'"'"'s spool'
 assert_contains "$HOOK_OUT" 'applied 1 note(s) from background session' 'and says so'
 assert_file_absent "$v/Projects/Alpha/Notes/StillRunning.md" 'but not a running session'"'"'s'
+
+# A session start with the vault lock held: the leftover commit and the spool wait their few seconds,
+# then skip, and the hook finishes well inside its 20-second timeout.
+v="$(build_vault start-locked)"
+stage_note "$v" bg-session-4 "$gone" Projects/Alpha/Notes/Held.md $'# Held\n'
+printf 'left behind\n' >> "$v/Projects/Note.md"
+before="$(commit_ct "$v")"
+hold_vault_lock "$v"
+t0="$(now)"
+run_hook vault-pull.sh "$v"
+t1="$(now)"
+release_vault_lock
+if elapsed_lt "$t0" "$t1" 12; then ok 'a session start with the lock held finishes inside its hook timeout'; else nope 'a session start with the lock held finishes inside its hook timeout' "took $t0 -> $t1"; fi
+assert_eq 0 "$HOOK_RC" 'and exits 0'
+assert_contains "$HOOK_OUT" 'Vault pulled to latest' 'and still reports the pull'
+assert_eq "$before" "$(commit_ct "$v")" 'the leftover is not committed'
+assert_file_absent "$v/Projects/Alpha/Notes/Held.md" 'the spool is not applied'
+assert_contains "$HOOK_OUT" 'left unapplied for the next session end' 'and says so'
+run_hook vault-pull.sh "$v"
+assert_file_exists "$v/Projects/Alpha/Notes/Held.md" 'the next start applies the spool'
 
 # ---------------------------------------------------------------------------
 section 'End lock: stale takeover'

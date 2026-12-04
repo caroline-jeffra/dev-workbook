@@ -503,8 +503,11 @@ def commit(vault: Path, out: dict[str, str], changed: bool) -> list[str]:
     before = head_of(vault)
     lines = []
     try:
+        # Under a lock this process holds or inherited (the app's), the hook's commit phase takes it
+        # by descriptor instead of waiting for its own parent.
+        env, fds = vault_lock.child_args(vault, {**os.environ, "DEVWB_VAULT": str(vault), "DEVWB_NO_RELAY": "1"})
         r = subprocess.run(["bash", str(HOOKS / "vault-push.sh")], capture_output=True, text=True, timeout=120,
-                           env={**os.environ, "DEVWB_VAULT": str(vault), "DEVWB_NO_RELAY": "1"})
+                           env=env, pass_fds=fds)
         lines = [ln for ln in r.stdout.splitlines() if ln.strip()]
     except (OSError, subprocess.TimeoutExpired) as e:
         lines = [f"dev-workbook: the push hook did not finish: {type(e).__name__}"]
