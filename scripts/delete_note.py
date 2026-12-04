@@ -24,8 +24,8 @@ Links from folders listed as unmanaged are not checked; nor are Markdown links l
 
 The deletion is staged, not committed: the session-end sync commits everything pending, under its
 own message. Recover with `git log --diff-filter=D -- <path>` and `git checkout <sha>^ -- <path>`.
-The scan and the `git rm` run under one hold of the lock shared with rename_note.py, which waits at
-most 60 seconds.
+The scan and the `git rm` run under one hold of the vault lock (hooks/vault_lock.py), which every vault
+writer shares; it waits at most 60 seconds (DEVWB_LOCK_WAIT overrides that).
 """
 
 from __future__ import annotations

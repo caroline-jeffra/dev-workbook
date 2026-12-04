@@ -22,6 +22,9 @@ Layout, under ${XDG_STATE_HOME:-~/.local/state}/dev-workbook/spool/<session id>/
     notes/<path>     the copy the session edits — its vault-relative path, unchanged
     base/<path>      the note as it was when staged; absent if the note did not exist then
 
+An apply holds the vault lock (vault_lock.py): 10 seconds at session end, at most 3 at session start. If
+another writer still holds it, nothing is applied, the spool stays, and one line says so.
+
 Only the paths the session-end hook commits are accepted (vault-push.sh's is_owned_path), and only
 notes and workspace configs, so a spool can never smuggle a file the hooks would not publish.
 Nothing here deletes or renames a vault note.
