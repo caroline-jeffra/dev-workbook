@@ -14,6 +14,8 @@ are minor.
 
 ## [Unreleased]
 
+## [3.19.0] — 2026-12-04
+
 ### Added
 
 - **`dev-workbook scan [--vault P] [--workspace Projects/<Name>]`** checks topic workspaces and prints one JSON object, writing nothing. For each workspace it reports the lint findings for the workspace's own notes (a nested workspace's notes belong to the nested one), `WorkspaceIndex.md` rows that don't match the folders (`topic-row-missing-folder`, `no-index-row`, `topic-row-no-about`, `unreadable-row`, `no-index`), and generated indexes or derived frontmatter that a maintain run would rewrite now (`stale-index`, `stale-meta`, `index-blocked`, `unmaintainable-meta`). It has a 90-second budget, gives a workspace that fails or runs out of time an `error` finding while the others still report, shows at most 50 findings per workspace and 200 in all with `total` and `shown` counts, and strips control characters from every string. It refuses a `--workspace` outside `Projects/`, one that is missing, not a workspace or a symlink, and a vault whose `Projects/` is a symlink.
