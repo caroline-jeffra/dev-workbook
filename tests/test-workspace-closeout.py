@@ -427,6 +427,59 @@ r = run(v, pay(), env={"CLAUDE_JOB_DIR": str(TMP / "job")})
 check(r.returncode == 3 and "cannot stage" in r.stderr and tree(v) == base, "background without a session id refuses, never writes the vault", r.stderr)
 
 # ---------------------------------------------------------------------------
+section("The vault lock")
+# ---------------------------------------------------------------------------
+
+HOLD = """
+import sys
+sys.path.insert(0, sys.argv[1])
+import vault_lock
+from pathlib import Path
+with vault_lock.locked(Path(sys.argv[2]), who="rename"):
+    print("held", flush=True)
+    sys.stdin.readline()
+    if len(sys.argv) > 3:                      # a rename in flight: change a note the plan reads, then let go
+        p = Path(sys.argv[3])
+        p.write_text(p.read_text() + "- **[[Alpha/Log/2026-11-21|2026-11-21]]** — written under the lock\\n")
+"""
+
+
+def holder(v: Path, *extra: str) -> subprocess.Popen:
+    h = subprocess.Popen([sys.executable, "-c", HOLD, str(ROOT / "hooks"), str(v.resolve()), *extra],
+                         stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+    assert h.stdout.readline().strip() == "held"          # the barrier: it holds the lock now
+    return h
+
+
+v = vault("locked")
+base = tree(v)
+h = holder(v)
+try:
+    r = run(v, pay(), env={"DEVWB_LOCK_WAIT": "0.3"})
+    check(r.returncode == 1 and f"vault busy: held by pid {h.pid} (rename)" in r.stderr and tree(v) == base,
+          "a close-out while another process holds the vault lock fails with the busy message and writes nothing",
+          f"{r.returncode} {r.stderr!r}")
+    r = run(v, pay(), "--dry-run", env={"DEVWB_LOCK_WAIT": "0.3"})
+    check(r.returncode == 0, "a --dry-run writes nothing, so it does not wait", r.stderr)
+finally:
+    h.communicate("\n", timeout=30)
+r = run(v, pay())
+check(r.returncode == 0 and (v / "Projects/Alpha/Log" / f"{DATE}.md").is_file(), "and it runs once the lock is free", r.stderr)
+
+v = vault("planned-after")
+h = holder(v, str(v / "Projects/Alpha/ProgressLog.md"))
+a = subprocess.Popen([sys.executable, BIN, "closeout", "--vault", str(v), "--workspace", "Projects/Alpha"],
+                     stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                     env={**os.environ, "DEVWB_LOCK_WAIT": "30"})
+a.stdin.write(json.dumps(pay()))
+a.stdin.close()
+h.communicate("\n", timeout=30)                           # the other writer changes a note, then releases
+a.wait(timeout=60)
+progress = text(v, "Projects/Alpha/ProgressLog.md")
+check(a.returncode == 0 and "written under the lock" in progress and "Shipped the thing" in progress,
+      "a close-out plans from what a writer holding the lock left, never from a stale read", progress + (a.stderr.read() or ""))
+
+# ---------------------------------------------------------------------------
 section("--commit")
 # ---------------------------------------------------------------------------
 

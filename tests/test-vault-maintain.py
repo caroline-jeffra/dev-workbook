@@ -8,10 +8,13 @@ Cases marked [T1.x] correspond to Pre-Release Plan tier-1 items. Run directly:
 
 from __future__ import annotations
 
+import atexit
 import contextlib
 import io
 import json
+import os
 import shutil
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -19,6 +22,11 @@ from pathlib import Path
 HOOKS = Path(__file__).resolve().parent.parent / "hooks"
 sys.path.insert(0, str(HOOKS))
 
+_HOME = tempfile.mkdtemp(prefix="dev-workbook-home.")   # a private home: the vault lock file lives under it
+os.environ["HOME"] = _HOME
+atexit.register(shutil.rmtree, _HOME, True)
+
+import vault_lock  # noqa: E402
 import vault_maintain as vm  # noqa: E402
 
 
@@ -1155,6 +1163,56 @@ try:
     check(vm.recorded_version(tmp15) is None, "a non-UTF-8 version record is ignored")
 finally:
     shutil.rmtree(tmp15, ignore_errors=True)
+
+# ---------------------------------------------------------------------------
+section("The vault lock: a held lock makes maintain skip, with one warning line")
+# ---------------------------------------------------------------------------
+
+tmp16 = Path(tempfile.mkdtemp(prefix="dev-workbook-vm-lock."))
+real_wait = vm.LOCK_WAIT
+try:
+    ws = tmp16 / "Projects" / "Demo"
+    write(ws / ".vault-config.json", json.dumps({"project": "demo", "topics": {}}))
+    write(ws / "Overview.md", "---\ntype: overview\nstatus: active\n---\n\n# demo\n")
+    check(vm.LOCK_WAIT == 20.0, "a maintain waits 20 s for the lock by default")
+    vm.LOCK_WAIT = 0.3
+    hold = subprocess.Popen(
+        [sys.executable, "-c", "import sys; sys.path.insert(0, sys.argv[1]); import vault_lock; from pathlib import Path\n"
+         "with vault_lock.locked(Path(sys.argv[2]), who='rename'):\n print('held', flush=True); sys.stdin.readline()",
+         str(HOOKS), str(tmp16)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+    try:
+        check(hold.stdout.readline().strip() == "held", "the holder has the lock (barrier)")
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            run_maintain(tmp16)
+        lines = buf.getvalue().splitlines()
+        check(len(lines) == 1 and lines[0].startswith("vault-maintain: warning: skipped, vault busy: held by pid "),
+              "maintain under a held lock prints one warning line", repr(buf.getvalue()))
+        check(not (ws / "TopicIndex.md").exists() and not any(ws.glob("*Index.md")), "and writes nothing")
+        buf = io.StringIO()
+        argv, sys.argv = sys.argv, ["vault_maintain.py", "--lint", str(tmp16)]
+        try:
+            with contextlib.redirect_stdout(buf):
+                vm.main()
+        finally:
+            sys.argv = argv
+        check("busy" not in buf.getvalue(), "--lint does not take the lock")
+        argv, sys.argv = sys.argv, ["vault_maintain.py", "--claim", str(tmp16)]
+        buf = io.StringIO()
+        try:
+            with contextlib.redirect_stdout(buf):
+                vm.main()
+        finally:
+            sys.argv = argv
+        check(buf.getvalue() == "" and (tmp16 / "Projects" / ".dev-workbook-version").exists(),
+              "--claim does not take it, and still records the version")
+    finally:
+        hold.communicate("\n", timeout=30)
+    run_maintain(tmp16)
+    check((ws / "TopicIndex.md").exists(), "once the lock is free, maintain runs as normal")
+finally:
+    vm.LOCK_WAIT = real_wait
+    shutil.rmtree(tmp16, ignore_errors=True)
 
 # ---------------------------------------------------------------------------
 print()
