@@ -219,6 +219,22 @@ rm -f "$v/Projects/.dev-workbook-version"   # the first start's version record w
 run_hook vault-pull.sh "$v"
 assert_contains "$HOOK_OUT" 'Vault pulled to latest' 'the next start, lock free, updates it'
 
+# With no time left after the fetch, the fast-forward is not started: a killed checkout would leave the
+# working tree half-updated.
+v="$(remote_ahead pull-late)"
+head_before="$(gitq "$v" rev-parse HEAD)"
+fake_home="$TEST_TMP/home.$$"
+HOOK_OUT="$(env -u COPILOT_CLI HOME="$fake_home" DEVWB_VAULT="$v" DEVWB_PULL_DEADLINE=0 bash "$HOOKS/vault-pull.sh" </dev/null 2>&1)"
+assert_contains "$HOOK_OUT" 'Vault fetched but not updated: the fetch left no time to fast-forward' 'out of time: the late line is in the context'
+assert_eq "$head_before" "$(gitq "$v" rev-parse HEAD)" 'out of time: HEAD did not move'
+
+# The merge phase never reports success from a fail-open path: without lib.sh beside it, it exits 3.
+lone="$TEST_TMP/pull-lone"
+mkdir -p "$lone"
+cp "$HOOKS/vault-pull.sh" "$lone/vault-pull.sh"
+bash "$lone/vault-pull.sh" merge </dev/null >/dev/null 2>&1
+assert_eq 3 "$?" 'merge phase without lib.sh: exits 3, not 0'
+
 # Without Python the lock wrapper cannot run: the fast-forward still happens, unlocked.
 nopy="$TEST_TMP/nopy-bin"
 mkdir -p "$nopy"

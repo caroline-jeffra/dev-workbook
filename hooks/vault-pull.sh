@@ -12,7 +12,10 @@ set -u
 # Vault resolution is shared by every hook: env var, the dev-workbook config file, the legacy
 # ~/.claude file, then the default. See lib.sh.
 # shellcheck source=hooks/lib.sh
-. "$(dirname "$0")/lib.sh" 2>/dev/null || exit 0
+# The merge phase (below) exits 3 rather than 0 on a fail-open path, so the hook never reports a
+# fast-forward that did not run.
+phase="${1-}"
+. "$(dirname "$0")/lib.sh" 2>/dev/null || { [ "$phase" = merge ] && exit 3; exit 0; }
 VAULT="$(resolve_vault)"
 
 stranded=""
@@ -34,12 +37,12 @@ claim_version() {
 }
 
 # Need git; if absent, stay silent.
-command -v git >/dev/null 2>&1 || exit 0
+command -v git >/dev/null 2>&1 || { [ "$phase" = merge ] && exit 3; exit 0; }
 
 # The merge phase, run only by this hook itself through run_locked (see the pull below): close the
 # inherited lock descriptor before git runs, so a detached `git gc --auto` cannot keep the flock.
 # Exits 0 when the vault fast-forwarded or was already up to date, 3 when git refused or failed.
-if [ "${1-}" = merge ]; then
+if [ "$phase" = merge ]; then
   release_lock_fd
   git -C "$VAULT" merge --ff-only '@{upstream}' >/dev/null 2>&1 && exit 0
   exit 3
@@ -79,6 +82,18 @@ lock_wait() {
   local n=$((19 - SECONDS))
   [ "$n" -gt 3 ] && n=3
   [ "$n" -lt 0 ] && n=0
+  echo "$n"
+}
+
+# merge_wait — seconds to wait for the vault lock before the fast-forward: lock_wait, less the
+# MERGE_SECS the fast-forward itself is given before the 19-second mark. Prints nothing when that
+# time is already gone: a fast-forward cannot be cut short safely (a killed checkout leaves the
+# working tree half-updated), so it is skipped rather than started late.
+MERGE_SECS=3
+merge_wait() {
+  local n=$(( ${DEVWB_PULL_DEADLINE:-19} - SECONDS - MERGE_SECS ))
+  [ "$n" -lt 0 ] && return 0
+  [ "$n" -gt 3 ] && n=3
   echo "$n"
 }
 
@@ -162,12 +177,17 @@ else
   # the wrapper's: 75 busy, a signal (128 and up) skips the merge, and anything else (74 without
   # Python, 126, 127, 1, 2) means no lock was taken, so the phase runs unlocked as vault-push.sh does:
   # every writer that takes the lock is Python.
-  run_locked "$VAULT" "$(lock_wait)" vault-pull bash "$0" merge
-  rc=$?
-  case "$rc" in
-    0|3|75|12[89]|1[3-9][0-9]|2[0-9][0-9]) ;;
-    *) bash "$0" merge; rc=$? ;;
-  esac
+  mw="$(merge_wait)"
+  if [ -z "$mw" ]; then
+    rc=124      # out of time: the fast-forward is not started
+  else
+    run_locked "$VAULT" "$mw" vault-pull bash "$0" merge
+    rc=$?
+    case "$rc" in
+      0|3|75|12[89]|1[3-9][0-9]|2[0-9][0-9]) ;;
+      *) bash "$0" merge; rc=$? ;;
+    esac
+  fi
   case "$rc" in
     0)
       short="$(git -C "$VAULT" rev-parse --short HEAD 2>/dev/null || echo unknown)"
@@ -175,6 +195,9 @@ else
       ;;
     75)
       status="Vault fetched but not updated: another process holds the vault lock; the next session start updates it."
+      ;;
+    124)
+      status="Vault fetched but not updated: the fetch left no time to fast-forward; the next session start updates it."
       ;;
     *)
       status="$failed"
