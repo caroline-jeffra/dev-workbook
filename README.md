@@ -241,6 +241,13 @@ users — which means the changelog and the tag describe exactly what any given 
 If an update still isn't reflected after the above, the marketplace cache can be cleared with
 `rm -rf ~/.claude/plugins/cache` followed by reinstalling.
 
+### Cutting a release
+
+1. The pull request's last commit is the version bump, `chore(release): X.Y.Z`: `version` in `.claude-plugin/plugin.json`, and the CHANGELOG's `[Unreleased]` entries moved under `## [X.Y.Z] — <date>`.
+2. Once it is merged (with rebase), tag the merge commit on an up-to-date `main` and push the tag: `git tag vX.Y.Z && git push origin vX.Y.Z`.
+3. From that same clean `main`, build the Claude desktop app extension with `python3 scripts/build_mcpb.py`, which writes `dist/dev-workbook-X.Y.Z.mcpb`. Check it: `python3 tests/test-build-mcpb.py` passes, and `unzip -p dist/dev-workbook-X.Y.Z.mcpb manifest.json` shows `"version": "X.Y.Z"`.
+4. Create the release with the CHANGELOG section as its notes and **the extension attached**: `gh release create vX.Y.Z --title vX.Y.Z --notes-file <notes> dist/dev-workbook-X.Y.Z.mcpb`. Every release carries its `.mcpb`, since Desktop users install it from the release page. If it didn't go up, attach it with `gh release upload vX.Y.Z dist/dev-workbook-X.Y.Z.mcpb`, and confirm the asset's size on the release matches the local file.
+
 ## Usage
 
 Once installed and your vault path is set, the skills activate from natural requests in any repo:
