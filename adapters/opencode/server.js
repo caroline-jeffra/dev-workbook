@@ -1,5 +1,5 @@
 // dev-workbook for OpenCode 2 (plugin API V2): the vault sync and session-start context the Claude
-// Code hooks give, plus the five skills. Load it by pointing OpenCode at this folder:
+// Code hooks give, plus the six skills. Load it by pointing OpenCode at this folder:
 //
 //     "plugins": ["file:///path/to/dev-workbook/adapters/opencode"]
 //
