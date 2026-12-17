@@ -2,7 +2,7 @@
 """Do the mechanical part of a close-out in one call: the day's log, the ProgressLog line and the
 TasksArchive row.
 
-    workspace_closeout.py [--vault PATH] [--repo PATH] [--workspace Projects/<Name>] [--commit] [--dry-run]
+    workspace_closeout.py [--vault PATH] [--repo PATH] [--workspace Projects/[<Group>/]<Name>] [--commit] [--dry-run]
 
 The clauses arrive as JSON on stdin, never as shell arguments, so backticks, `$` and apostrophes
 in them are never run or mangled by a shell:
@@ -243,7 +243,7 @@ def merge_log(old: str | None, date: str, req: dict) -> tuple[str, dict[str, int
 
 def merge_progress(old: str | None, name: str, date: str, headline: str) -> str:
     entry = f"- **[[{name}/Log/{date}|{date}]]** — {headline}"
-    lines = (old if old is not None else PROGRESS_NEW.format(project=name)).split("\n")
+    lines = (old if old is not None else PROGRESS_NEW.format(project=leaf(name))).split("\n")
     lead = re.compile(r"^- (?:\*\*)?\[\[(?:[^\]|]*/)?Log/" + date + r"[|\]]|^- \*\*" + date + r"\*\*")
     same = next((i for i, ln in enumerate(lines) if lead.match(ln)), None)   # the bullet's leading link or date
     if same is not None:
@@ -267,8 +267,26 @@ def merge_progress(old: str | None, name: str, date: str, headline: str) -> str:
 
 # --- TasksArchive ----------------------------------------------------------------------------
 
-def find_alias(text: str, name: str) -> str | None:
-    m = re.search(r"\[\[(?:Projects/)?" + re.escape(name) + r"/Overview\|([^\]|]+)\]\]", text)
+def leaf(name: str) -> str:
+    """The workspace's own folder: `Foo` for `Foo` and for `Work/Foo`."""
+    return name.rsplit("/", 1)[-1]
+
+
+def only_leaf(vault: Path, name: str) -> bool:
+    """Whether no other workspace shares this one's own folder name, flat or in another group."""
+    return sum(d.name == leaf(name) for d in wc.paths.workspace_dirs(vault)) <= 1
+
+
+def overview_link(name: str, by_leaf: bool = True) -> str:
+    """A pattern for a link to the workspace's Overview, by its name or, for a grouped workspace,
+    by its own folder alone: a link written before the workspace moved into a group still counts.
+    `by_leaf` is off when another workspace has the same folder name, whose link that could be."""
+    names = sorted({re.escape(name), re.escape(leaf(name) if by_leaf else name)}, key=len, reverse=True)
+    return r"\[\[(?:Projects/)?(?:" + "|".join(names) + r")/Overview"
+
+
+def find_alias(text: str, name: str, by_leaf: bool = True) -> str | None:
+    m = re.search(overview_link(name, by_leaf) + r"\|([^\]|]+)\]\]", text)
     return m.group(1) if m else None
 
 
@@ -295,8 +313,9 @@ def month_range(lines: list[str], ys: int, ye: int, mon: str, year: int) -> tupl
     return None
 
 
-def merge_archive(old: str, d: datetime.date, name: str, project: str | None, clause: str) -> tuple[str, list[str]]:
-    alias = project or find_alias(old, name) or name
+def merge_archive(old: str, d: datetime.date, name: str, project: str | None, clause: str,
+                  by_leaf: bool = True) -> tuple[str, list[str]]:
+    alias = project or find_alias(old, name, by_leaf) or (leaf(name) if by_leaf else name)
     link = f"[[{name}/Overview|{alias}]]"
     mon, detail = MONTHS[d.month - 1], []
     lines = old.split("\n")
@@ -338,7 +357,7 @@ def merge_archive(old: str, d: datetime.date, name: str, project: str | None, cl
     else:
         stop = next((i for i in range(ph + 1, me) if lines[i].startswith(("|", "#"))), me)
         area = range(ph + 1, stop)
-        target = re.compile(r"\[\[(?:Projects/)?" + re.escape(name) + r"/Overview[|\]#\\]")
+        target = re.compile(overview_link(name, by_leaf) + r"[|\]#\\]")
         if not any(target.search(lines[i]) for i in area):
             last = next((i for i in reversed(area) if lines[i].strip()), None)
             if last is None:
@@ -477,7 +496,8 @@ def plan(vault: Path, workspace: str, req: dict, background: bool, dry_run: bool
         elif rel.endswith("/ProgressLog.md"):
             new = merge_progress(text, name, date, req["headline"])
         else:
-            new, detail = merge_archive(text or "", datetime.date.fromisoformat(date), name, req["project"], req["archive"])
+            new, detail = merge_archive(text or "", datetime.date.fromisoformat(date), name, req["project"], req["archive"],
+                                        only_leaf(vault, name))
         if old is not None:
             new = old if new == text else bom + new.replace("\n", eol)
         out.append((rel, paths[rel], old, new, detail))

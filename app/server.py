@@ -410,11 +410,15 @@ def case_split(v: Path, rel: str) -> str | None:
 
 
 def workspace_exists(v: Path, name: str) -> bool:
-    """Projects/<name> is a workspace, spelled as it is on disk: a rename into 'projects/alpha'
-    must not split one workspace into two case spellings."""
+    """Projects/<name> (or Projects/<group>/<name>) is a workspace, spelled as it is on disk: a
+    rename into 'projects/alpha' must not split one workspace into two case spellings."""
+    cur = v / "Projects"
     try:
-        return name in {p.name for p in (v / "Projects").iterdir()} \
-            and (v / "Projects" / name / ".vault-config.json").is_file()
+        for part in name.split("/"):
+            if part not in {p.name for p in cur.iterdir()}:
+                return False
+            cur = cur / part
+        return (cur / ".vault-config.json").is_file()
     except OSError:
         return False
 
@@ -444,7 +448,8 @@ def rename_note(args: dict) -> dict:
     if dparts[0].casefold() == "projects" and len(dparts) < 3:
         raise ToolError(f"{quote(dst)} is not inside a workspace: a note under Projects/ goes in "
                         "Projects/<Workspace>/")
-    if dparts[0].casefold() == "projects" and not workspace_exists(v, dparts[1]):
+    if dparts[0].casefold() == "projects" and not workspace_exists(v, dparts[1]) \
+            and not (len(dparts) > 3 and workspace_exists(v, f"{dparts[1]}/{dparts[2]}")):
         raise ToolError(f"{quote(dst)} is in {quote('Projects/' + dparts[1])}, which is not an existing workspace "
                         "(check list_workspaces for the exact name)")
     dry = args.get("dry_run") is True
@@ -481,19 +486,24 @@ def fold(name: str) -> str:
 
 
 def scan_target(v: Path, arg: object) -> str:
-    """The topic workspace `arg` names, as 'Projects/<Name>' spelled as the folder is on disk."""
+    """The topic workspace `arg` names, as 'Projects/<Name>' (or 'Projects/<Group>/<Name>') spelled
+    as the folder is on disk."""
     if not isinstance(arg, str) or not arg.strip():
         raise ToolError("`workspace` must be 'Projects/<Name>', a topic workspace from list_workspaces")
     parts = PurePosixPath(arg.strip().replace("\\", "/")).parts
-    if len(parts) != 2 or parts[0].casefold() != "projects":
-        raise ToolError(f"{quote(arg)} is not 'Projects/<Name>': pass a topic workspace from list_workspaces")
-    key = fold(parts[1])
+    if len(parts) not in (2, 3) or parts[0].casefold() != "projects":
+        raise ToolError(f"{quote(arg)} is not 'Projects/<Name>' or 'Projects/<Group>/<Name>': pass a topic workspace from list_workspaces")
+    name = "/".join(parts[1:])
+    key = fold(name)
     _rel, text = workspace_context.read_index(v)
     main, trial, _notes, _unread = workspace_context.parse_index(text)
     topics = [w for w, _about in workspace_context.parse_topics(text)]
     if any(fold(w.split("/", 1)[1]) == key for w in topics):
         try:
-            disk = sorted(p.name for p in (v / "Projects").iterdir() if fold(p.name) == key and p.is_dir())
+            at = [v / "Projects"]
+            for part in parts[1:]:           # the name, or a group and the name in it
+                at = [p for d in at for p in d.iterdir() if fold(p.name) == fold(part) and p.is_dir()]
+            disk = sorted(p.relative_to(v / "Projects").as_posix() for p in at)
         except OSError:
             disk = []
         # Of folders whose names fold the same, the scan's workspace is the first holding a real
@@ -504,7 +514,7 @@ def scan_target(v: Path, arg: object) -> str:
         if not disk:
             raise ToolError(f"{quote(arg)} is listed as a topic workspace but has no folder: scan with no "
                             "`workspace` to see what the index and folders disagree on")
-        return "Projects/" + (parts[1] if parts[1] in disk else disk[0])
+        return "Projects/" + (name if name in disk else disk[0])
     if any(fold(r.workspace.split("/", 1)[1]) == key for r in (*main, *trial)):
         raise ToolError(f"{quote(arg)} is a repo workspace: the app scans only topic workspaces. Run "
                         "`dev-workbook lint` in a coding agent to check it")
