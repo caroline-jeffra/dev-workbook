@@ -655,6 +655,29 @@ r = session([INIT, call(1, "scan_workspace", workspace="Projects/Kitchen")],
             env={**vault_env(v), "DEVWB_APP_CLI": str(FAIL_STUB)})
 check(r[1]["result"]["isError"] and "scan exploded" in text(r[1]), "a CLI failure passes through as the tool error", text(r[1]))
 
+v = make_vault("scan-grouped")
+(v / "Projects" / "WorkspaceIndex.md").write_text(
+    (v / "Projects" / "WorkspaceIndex.md").read_text()
+    + "\n## Topic workspaces\n\n| Workspace | About |\n|---|---|\n| [[Home/Kitchen/Overview]] | Kitchen |\n")
+grouped = v / "Projects" / "Home" / "Kitchen"
+grouped.mkdir(parents=True)
+(grouped / ".vault-config.json").write_text(json.dumps({"project": "kitchen", "topics": {}}))
+(grouped / "Overview.md").write_text("# Kitchen\n")
+r = session([INIT, call(1, "scan_workspace", workspace="Projects/Home/Kitchen"),
+             call(2, "scan_workspace", workspace="projects/home/kitchen"),
+             call(3, "scan_workspace", workspace="Projects/Kitchen"),
+             call(4, "scan_workspace", workspace="Projects/Home"),
+             call(5, "find_splits", workspace="Projects/Home/Kitchen")], env=vault_env(v))
+check(not r[1]["result"]["isError"]
+      and [g["workspace"] for g in payload(r[1])["workspaces"]] == ["Projects/Home/Kitchen"],
+      "a grouped topic workspace is scanned", text(r[1])[:400])
+check(not r[2]["result"]["isError"]
+      and [g["workspace"] for g in payload(r[2])["workspaces"]] == ["Projects/Home/Kitchen"],
+      "in its on-disk spelling, whatever the case given", text(r[2])[:400])
+check(r[3]["result"]["isError"] and r[4]["result"]["isError"],
+      "its name without the group, and the group alone, are refused", text(r[3]) + text(r[4]))
+check(not r[5]["result"]["isError"], "find_splits takes a grouped topic workspace", text(r[5])[:400])
+
 section("find_splits")
 v = make_vault("splits")
 (v / "Projects" / "WorkspaceIndex.md").write_text(

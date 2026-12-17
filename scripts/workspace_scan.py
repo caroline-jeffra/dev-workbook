@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
 """Check topic workspaces' health and print one JSON object; writes nothing to the vault.
 
-    workspace_scan.py [--vault PATH] [--workspace Projects/<Name>]
+    workspace_scan.py [--vault PATH] [--workspace Projects/[<Group>/]<Name>]
 
 With no --workspace it scans every workspace in WorkspaceIndex.md's `## Topic workspaces` table;
 with one it scans that workspace. For each scanned workspace it reports the lint findings for the
 workspace's own notes (the same codes and details `dev-workbook lint` prints, as `path`, `code` and
 `detail`), and the index findings about it. With --workspace there is no `(index)` group (the
-findings about the index as a whole), and a workspace nested deeper than Projects/<Name>/ gets no
-index findings, since the index lists only Projects/<Name> folders.
+findings about the index as a whole), and a workspace nested deeper than Projects/<Group>/<Name>/
+gets no index findings, since the index lists only flat and grouped workspaces.
 
 It refuses, with a one-line reason on stderr and exit 1, a --workspace outside Projects/, one that
 is missing or not a workspace, a symlink, under an unmanaged folder or outside the vault, and a
@@ -106,22 +106,33 @@ def projects_dir(vault: Path) -> Path:
 
 
 def workspace_folders(projects: Path) -> tuple[dict[str, str], list[str]]:
-    """Direct children of Projects/ that are workspaces, by folded name, as they are spelled on
-    disk; and the ones shadowed by another whose name folds the same (`Foo` beside `foo`), which no
-    index row can name apart. The first in sorted order wins, so every caller picks the same one."""
+    """Workspaces under Projects/ — its direct children, and the children of a group folder (one
+    that is not a workspace itself) — by folded name relative to Projects/ (`Foo`, `Work/Foo`), as
+    they are spelled on disk; and the ones shadowed by another whose name folds the same (`Foo`
+    beside `foo`), which no index row can name apart. The first in sorted order wins, so every
+    caller picks the same one."""
     found: dict[str, str] = {}
     shadowed: list[str] = []
-    try:
-        entries = sorted(projects.iterdir())
-    except OSError:
-        return found, shadowed
-    for p in entries:
-        if p.name.startswith(".") or not is_workspace(p):
-            continue
-        if folded(p.name) in found:
-            shadowed.append(p.name)
+
+    def entries(d: Path) -> list[Path]:
+        try:
+            return [p for p in sorted(d.iterdir()) if not p.name.startswith(".")]
+        except OSError:
+            return []
+
+    def add(name: str) -> None:
+        if folded(name) in found:
+            shadowed.append(name)
         else:
-            found[folded(p.name)] = p.name
+            found[folded(name)] = name
+
+    for p in entries(projects):
+        if is_workspace(p):
+            add(p.name)
+        elif not probe(Path.is_symlink, p) and probe(Path.is_dir, p):
+            for c in entries(p):
+                if is_workspace(c):
+                    add(f"{p.name}/{c.name}")
     return found, shadowed
 
 
@@ -182,10 +193,14 @@ def folder_problem(projects: Path, name: str, folders: dict[str, str]) -> str | 
     if folded(name) in folders:
         entry = projects / folders[folded(name)]
     else:
-        try:
-            entry = next((c for c in sorted(projects.iterdir()) if folded(c.name) == folded(name)), None)
-        except OSError:
-            pass
+        entry = projects
+        for part in name.split("/"):           # `Foo`, or a group and the folder in it
+            try:
+                entry = next((c for c in sorted(entry.iterdir()) if folded(c.name) == folded(part)), None)
+            except OSError:
+                entry = None
+            if entry is None or probe(Path.is_symlink, entry):
+                break
     if entry is None or (not probe(Path.is_symlink, entry) and not probe(Path.is_dir, entry)):
         return "its folder does not exist"
     if probe(Path.is_symlink, entry):
