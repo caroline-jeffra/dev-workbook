@@ -33,12 +33,13 @@ PINS: dict[str, list[str]] = {
     ],
     "condense-vault": ["condense the vault", "clean up the vault", "run the vault cleanup", "SessionStart"],
     "ingest-project-docs": ["starting to track a repo", "ingest this project", "bootstrap the workspace"],
+    "log": ["/log", "longer prompt"],
 }
 
 # The vault is platform agnostic: descriptions never name a markdown viewer.
 NEUTRAL = ["Obsidian", "Foam"]
 
-TOTAL_BUDGET = 2000  # bytes of description across all skills
+TOTAL_BUDGET = 2100  # bytes of description across all skills
 EACH_BUDGET = 600    # bytes per description
 
 # A plain scalar may not start with any of these (YAML indicator characters).

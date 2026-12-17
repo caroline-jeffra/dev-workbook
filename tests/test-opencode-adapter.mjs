@@ -219,7 +219,7 @@ test("a failing or missing dev-workbook never throws and injects nothing", async
 test("the real skills all register", async () => {
   const { readSkills } = await import(pathToFileURL(path.join(REPO, "adapters", "opencode", "server.js")).href);
   const skills = readSkills(REPO);
-  assert.deepEqual(skills.map((s) => s.id), ["capture-notes", "condense-vault", "ingest-project-docs", "manage-project-workspaces", "summarize-contribution"]);
+  assert.deepEqual(skills.map((s) => s.id), ["capture-notes", "condense-vault", "ingest-project-docs", "log", "manage-project-workspaces", "summarize-contribution"]);
   for (const s of skills) {
     assert.ok(s.description && s.description.length > 40, `${s.id} has a description`);
     assert.ok(!s.content.startsWith("---"), `${s.id} content has no frontmatter`);
