@@ -14,6 +14,14 @@ are minor.
 
 ## [Unreleased]
 
+### Changed
+
+- **Breaking: logging a session is now `/log`, and only `/log`.** "log progress", "update the vault", "wrap up" and "close out the session" no longer write anything; the agent says that `/log` does it. "record this decision" and "close this thread" still make their one specific write. The `manage-project-workspaces` description and the desktop app's instructions and `closeout` tool say the same, and the skill-description byte budget rises from 2,000 to 2,100 for the sixth skill.
+
+### Added
+
+- **`/log`, as a command or a step in a longer prompt.** The new `log` skill runs the whole manage-project-workspaces write route (context, workspace checks, the one-pass close-out) at `/log`'s position in the message, covering the work up to it, and reports in one line what it covered. Claude Code expands a slash command only at the very start of a prompt, so a `UserPromptSubmit` hook (`hooks/log-command.sh`) tells the agent to run the skill when the prompt holds `/log` as a word of its own anywhere in it. It stays silent for `/var/log`, `/login`, `/logs`, `a/log`, `/log` in backticks and `/log` in a fenced code block, reads the prompt with `jq` (then `python3`, then `python`), and fails open: with no parser it writes one line to stderr and exits 0. A running session needs a restart to load the new hook. Harnesses without the hook (OpenCode, standalone skills) rely on the skill's description.
+
 ## [3.21.0] — 2026-12-04
 
 ### Added

@@ -10,6 +10,7 @@ It runs under Claude Code today, and the vault reads in any wikilink-aware markd
 |-------|--------------|
 | **capture-notes** | Saves general knowledge (ideas, facts, references) as well-formed notes with frontmatter, tags, and wikilinks, in the right folder (`Notes/`, `Resources/`, `Inbox/`). |
 | **manage-project-workspaces** | Maintains a per-repo workspace (`Projects/<repo>/`) as the source of truth for "what's next" / "where did we leave off", checked before any issue tracker. One note per fact, filed by type into `Log/`, `Decisions/`, `Threads/`, `Tickets/`, `Research/` and `Notes/`, with generated indexes on top. At close-out it flags work that matches a case-study prompt with a `Case study:` line in the day's log, so disagreements, mistakes and abandoned approaches that never reach git are caught while they happen. |
+| **log** | Logs the session when you type `/log`, alone or as a step in a longer prompt ("do A, then /log, then B"): the one-pass close-out of the day's log, ticket notes, Overview `## Next up`, threads and `TasksArchive.md`, covering the work up to `/log`. |
 | **ingest-project-docs** | Bootstraps a repo's workspace from context that already exists: open issues/milestones/PRs (GitHub `gh` / GitLab `glab`), in-repo docs (README, `docs/`, agent instruction files such as `CLAUDE.md` and `AGENTS.md`), and scratch files. |
 | **summarize-contribution** | Writes or updates a career-facing summary of your contribution to a project, one file per project in `Contributions/`. Evidence comes from git history (identity discovery, authored vs. shipped vs. integrated), the project workspace, and any tracker you have CLI access to. Structured around the project's major efforts, with liftable text for CV, LinkedIn, 360 reviews, and blog topics, plus **case studies** in STAR shape matched to the "tell me about a time…" prompts in `Contributions/CaseStudyPrompts.md` — a list you own, seeded with 21 common review and interview questions. Updates integrate into the existing text rather than appending. |
 | **condense-vault** | Weekly cleanup: first **reconciles** project workspaces against their note formats whatever their age — strips stale "Next" pointers and stacked entries from logs, repoints or removes links to superseded and deleted notes, renames off-pattern notes, trims over-length ones. Then condenses stale content (untouched >3 months) down to bullet points. Outside the project workspaces — in `Archived/`, `Inbox/`, `Resources/` and loose root notes — it also deletes records of finished work. **Project workspaces are condensed but never deleted from**; a workspace note records why work happened, which outlives the work itself. Deletes only when the vault is a git repository, since git history is what makes a deletion recoverable; an unversioned vault gets condensed instead. |
@@ -92,8 +93,8 @@ The last line puts the `dev-workbook` command, and its short alias `devwb`, on y
 > **The symlink path installs no hooks.** You get the skills, but not the vault git sync, the
 > file-size check, the condense reminder, or the index maintenance — every hook described under
 > "Keeping the vault current across a session" is absent. Without the hooks' heartbeat the skills
-> fall back to pulling, committing and pushing the vault themselves, but only when you close out a
-> session, and indexes refresh only then too. Use the marketplace install unless you specifically
+> fall back to pulling, committing and pushing the vault themselves, but only when you type `/log`,
+> and indexes refresh only then too. Use the marketplace install unless you specifically
 > want skills-only.
 
 ### 3. Fewer permission prompts (optional)
@@ -128,7 +129,7 @@ With the vault an additional directory, reading it needs no approval and editing
 { "plugins": ["file:///path/to/dev-workbook/adapters/opencode"] }
 ```
 
-- **Skills:** the five skills are registered from the clone, so their links into each other work. A copy you installed in `~/.agents/skills` takes precedence.
+- **Skills:** the six skills are registered from the clone, so their links into each other work. A copy you installed in `~/.agents/skills` takes precedence.
 - **Session start:** the vault is pulled on a session's first model request, in the session's own directory, and the session context is added to every request. Subagent sessions are skipped.
 - **Session end:** OpenCode has no session-end event, so the vault is committed and pushed once a session has been idle for 5 minutes, when it is deleted or archived, and when OpenCode exits. A killed terminal skips that, and the next session start commits what was left. To change the delay, use the object form of the entry: `{"package": "file:///…/adapters/opencode", "options": {"idleMinutes": 10}}`.
 - **Requirements:** OpenCode 2.4 or later (earlier versions use a different plugin API) and `python3`. Put `dev-workbook` on your PATH as in the symlink install above, so the skills' own commands find it.
@@ -153,7 +154,7 @@ A harness with no session-end event still works: the next `start` commits what t
 **Claude Desktop reaches the vault through an extension**, `dev-workbook-<version>.mcpb`, attached to each [release](https://github.com/caroline-jeffra/dev-workbook/releases). Double-click it, or drag it into Claude Desktop. Desktop chat, which now includes what Cowork did, can then work in any workspace you name, a repo's or a topic's (see [Workspace layout](#workspace-layout)):
 
 - **read status:** "what's next on dev-workbook", "where did we leave off on the kitchen renovation"
-- **log progress and close out a session**
+- **log a session:** type `/log` as text, which runs the close-out
 - **capture a note**
 
 The extension is a local server that runs on your computer, using the vault set in `~/.config/dev-workbook/vault` (step 1 above).
@@ -253,7 +254,8 @@ If an update still isn't reflected after the above, the marketplace cache can be
 Once installed and your vault path is set, the skills activate from natural requests in any repo:
 
 - "make a note …" / "capture this" → **capture-notes**
-- "what's next" / "where did we leave off" / "log progress" / "record this decision" → **manage-project-workspaces**
+- "what's next" / "where did we leave off" / "record this decision" → **manage-project-workspaces**
+- `/log`, alone or as a step in a longer prompt ("do A, then /log, then B") → **log**
 - "ingest this project" / "bootstrap the workspace" → **ingest-project-docs**
 - "summarize my contribution" / "write a CV summary for this project" / "what should I put on my CV" / "find me case studies" → **summarize-contribution**
 - "condense the vault" / "run the vault cleanup" → **condense-vault**
@@ -333,7 +335,7 @@ every write**: a `SessionStart` hook pulls it (`git pull --ff-only`) once as the
 touch vault git while the hooks are running — each session start writes a heartbeat to
 `.git/dev-workbook-hooks`, and a skill that finds it fresh just writes files. Under a harness with no
 hooks (no heartbeat, or one over a day old), the skills pull before their first read and commit and
-push the same owned paths when you close out the session.
+push the same owned paths when you type `/log`.
 
 **What gets committed, and what does not.** The push hook does *not* `git add -A`. It commits only
 paths the plugin's conventions own — `Projects/`, `Resources/`, `Contributions/`, any folder you
@@ -386,7 +388,7 @@ close.
 
 The plugin bundles hooks for the vault's git sync, its start-of-session health checks, and its index
 maintenance. No hook writes *progress* — ProgressLog entries, decisions and threads are written only
-when you ask or say to close out the session (see "When progress gets logged" below). One hook does
+when you type `/log` (see "When progress gets logged" below). One hook does
 write to the vault, though: the `SessionEnd` maintenance hook rewrites derived frontmatter and
 regenerates index notes, described below.
 
@@ -404,6 +406,7 @@ regenerates index notes, described below.
   old **and** there is work for it — something stale to condense, or workspace notes that break
   their format — this hook reminds the agent to offer the weekly condense run (it only offers — the
   run never starts unprompted).
+- **On every prompt, `/log`** (`UserPromptSubmit`) — if the prompt holds `/log` as a word of its own, the hook adds a line to the agent's context to run the `log` skill at that point; it writes nothing and stays silent otherwise. It reads the prompt with `jq`, falling back to `python3` or `python`; with none of them it prints one line to stderr and does nothing. A session that was running before the update needs a restart to load it.
 - **Background sessions write through a spool** — Claude Code blocks `Write`/`Edit` on a git checkout from a background session, and the vault is one. Instead of switching that protection off, the skills stage each note with `dev-workbook stage <vault path>` and edit the copy it prints, outside the vault. When the session ends, `SessionEnd` merges the staged notes in before maintenance and the commit: a note untouched meanwhile is replaced, one edited meanwhile is merged three ways (appends to the same day's log keep both sides), and an edit that conflicts is never written — it stays staged and the next session start says where. A spool whose session ended without its exit hook running is applied at the next session start. Only the paths the session-end hook commits are accepted. `dev-workbook staged` lists what is waiting.
 - **One lock for every vault writer** — rename, delete, qualify, close-out, the desktop app's write tools, the spool merge, maintenance and the session-end commit all take the same exclusive lock on the vault, a `flock` file at `~/.local/state/dev-workbook/locks/vault-<device>-<inode>.lock`. It is keyed by the vault folder itself, so a symlink or a differently-cased spelling of the path names the same lock, and the OS drops it when a holder dies, so nothing goes stale. Scripts and the app wait up to 60 seconds (30 for the app's tools; `DEVWB_LOCK_WAIT` sets the wait, and caps every shorter one) and then fail with `vault busy: held by pid 123 (rename) since 14:02; retry`. Hooks wait less and skip instead: maintenance (20 seconds), the spool merge and the commit (10 at session end, at most 3 at session start), and say so in one line; the next session end does the work. The lock order is the session-end lock, then the vault lock. The network steps never hold the vault lock: the session-start pull fetches with no lock and then fast-forwards under it (waiting at most 3 seconds; if it is busy the fetched commits wait for the next session start, and the session context says so), and the push holds none. Plain Edit and Write by a coding agent cannot be locked.
 - **On session end, index maintenance** (`SessionEnd`) — for each workspace that opts in with a
@@ -433,16 +436,12 @@ regenerates index notes, described below.
 
 ### When progress gets logged
 
-`manage-project-workspaces` writes to the vault on exactly two triggers:
+Nothing is written to the vault until you type `/log`, or ask for one specific write. **This is a breaking change in 4.0.0:** "log progress", "update the vault", "wrap up" and "close out the session" no longer write anything. The agent says that `/log` does it.
 
-- **You ask** — "log progress", "record this decision", "update the vault".
-- **You close out the session** — "close out the session", "wrap up", "we're done for the day".
+- **You type `/log`** — alone, or inside a longer prompt ("do task A, then /log, then task B"). The `log` skill runs at `/log`'s position in the message and covers the work up to that point. Claude Code expands a slash command only at the start of a prompt, so a `UserPromptSubmit` hook points out a `/log` anywhere else in it; other harnesses rely on the skill's description. `/log` in backticks or a fenced code block, and paths such as `/var/log`, do not count. The log's one-line report says what it covered.
+- **You ask for one specific write** — "record this decision" or "close this thread" makes that one write and no close-out.
 
-On either trigger it does the whole write in one pass: the day's log (merged into one block if the
-day already has one), each touched ticket's `**Status:**` and `**Next:**`, the Overview's `## Next up` pointers, any thread, playbook and decision updates, and the
-day's row in `TasksArchive.md`. Nothing is written mid-session while you
-work, and no hook nags for it — earlier versions reminded on every `Stop` (i.e. every turn), which
-interrupted the coding work it was meant to record. Reading the vault is unrestricted.
+On `/log` it does the whole write in one pass: the day's log (merged into one block if the day already has one), each touched ticket's `**Status:**` and `**Next:**`, the Overview's `## Next up` pointers, any thread, playbook and decision updates, and the day's row in `TasksArchive.md`. Nothing is written mid-session while you work, and no hook nags for it — earlier versions reminded on every `Stop` (i.e. every turn), which interrupted the coding work it was meant to record. Reading the vault is unrestricted.
 
 Vault reads and writes are also kept out of the transcript: notes are extracted with targeted
 `grep`/`sed` rather than read whole, writes are silent, and the agent reports what it wrote in a line
