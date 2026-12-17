@@ -9,7 +9,14 @@ printf '\033[1mlog-command.sh\033[0m\n'
 HOOK="$HOOKS/log-command.sh"
 
 # prompt_json <prompt> — a UserPromptSubmit payload carrying the prompt.
-prompt_json() { jq -cn --arg p "$1" '{hook_event_name: "UserPromptSubmit", prompt: $p}'; }
+# jq when present, else python3, so the python-only cases below do not depend on jq.
+prompt_json() {
+  if command -v jq >/dev/null 2>&1; then
+    jq -cn --arg p "$1" '{hook_event_name: "UserPromptSubmit", prompt: $p}'
+  else
+    python3 -c 'import json,sys; print(json.dumps({"hook_event_name": "UserPromptSubmit", "prompt": sys.argv[1]}))' "$1"
+  fi
+}
 
 # run_prompt <prompt> — runs the hook on the payload; sets HOOK_OUT (stdout) and HOOK_RC.
 run_prompt() {
@@ -48,6 +55,23 @@ speaks 'see the block
 code
 ```
 and now /log' 'after a closed fenced block'
+speaks '/log?' 'before a question mark'
+speaks '/log)' 'before a closing bracket'
+speaks 'then /log: covers A' 'before a colon'
+speaks 'A; /log; B' 'between semicolons'
+speaks 'ok /log. Then B' 'before a full stop and a new sentence'
+speaks "$(printf 'do A\r\n/log\r\ndo B')" 'on a CRLF line'
+speaks "$(printf 'do A\n/log\n')" 'with a trailing newline'
+speaks '-x then /log' 'in a prompt that starts with a dash'
+speaks 'café /log' 'after a non-ASCII word and a space'
+speaks 'x é/log y' 'right after a non-ASCII letter (byte-wise match)'
+speaks '```npm test``` then fix it
+then /log' 'after a one-line ```inline``` snippet, which is not a fence'
+speaks 'run ```x``` /log' 'on the same line as a one-line snippet'
+speaks 'see
+    ```
+/log
+    ```' 'after a 4-space-indented ``` (indented code, not a fence)'
 
 run_prompt 'do A, then /log, then B'
 assert_contains "$HOOK_OUT" 'up to /log' 'the message scopes the log to the work before /log'
@@ -67,6 +91,11 @@ silent 'a ./log here' './log'
 silent '//log' '//log'
 silent 'the /log-file' '/log-'
 silent 'log the work' 'no /log'
+silent '/LOG' 'upper case (case-sensitive)'
+silent 'open a/log./foo' '/log./ path'
+silent 'the /log.-x flag' '/log.- word'
+silent 'set key=/log' 'key=/log'
+silent 'pass --dir=/log' '--dir=/log'
 silent 'do task A then task B' 'a prompt without /log'
 silent '' 'an empty prompt'
 silent 'before
@@ -83,6 +112,20 @@ silent 'text
 ```
 /log
 and the fence never closes' '/log in an unclosed fence'
+silent 'text
+   ```
+/log
+   ```' '/log inside a 3-space-indented fence'
+silent 'text
+```
+~~~
+/log
+```' '/log after a ~~~ line inside a ``` fence (a ~~~ does not close it)'
+silent 'text
+````
+```
+/log
+````' '/log after a shorter ``` inside a ```` fence'
 
 section 'It fails open'
 
@@ -122,13 +165,46 @@ only_path() { # dir, tool...
 }
 
 only_path "$TEST_TMP/py-only" awk python3
-if command -v python3 >/dev/null 2>&1; then
+# Guard against a vacuous pass: the python3 we linked must actually run.
+if "$TEST_TMP/py-only/python3" -c 'import sys; sys.exit(sys.version_info[0] < 3)' >/dev/null 2>&1; then
   out="$(prompt_json 'do A, then /log' | env PATH="$TEST_TMP/py-only" "$BASH" "$HOOK" 2>/dev/null)"; rc=$?
   assert_eq 0 "$rc" 'python3 only: exit 0'
   assert_contains "$out" 'dev-workbook:log' 'python3 only: still detects /log'
   out="$(prompt_json 'tail /var/log' | env PATH="$TEST_TMP/py-only" "$BASH" "$HOOK" 2>/dev/null)"
   assert_empty "$out" 'python3 only: still silent on /var/log'
+  out="$(prompt_json 'x é/log y' | env PATH="$TEST_TMP/py-only" "$BASH" "$HOOK" 2>/dev/null)"
+  assert_contains "$out" 'dev-workbook:log' 'python3 only: a non-ASCII prompt still parses'
+else
+  nope 'python3 only: a working python3 to test with' "$(command -v python3 || echo 'none on PATH')"
 fi
+
+# A `python` that is Python 2 is not a parser: same one stderr line as none at all.
+mkdir -p "$TEST_TMP/py2"
+only_path "$TEST_TMP/py2" awk
+printf '#!/bin/sh\nexit 1\n' > "$TEST_TMP/py2/python"; chmod +x "$TEST_TMP/py2/python"
+out="$(printf '{"prompt":"/log"}' | env PATH="$TEST_TMP/py2" "$BASH" "$HOOK" 2>"$TEST_TMP/py2.err")"; rc=$?
+assert_eq 0 "$rc" 'only a Python 2 python: exit 0'
+assert_empty "$out" 'only a Python 2 python: silent stdout'
+assert_contains "$(cat "$TEST_TMP/py2.err")" 'no JSON parser' 'only a Python 2 python: stderr names the missing parser'
+
+# No awk: one stderr line, not silence.
+only_path "$TEST_TMP/no-awk" python3
+out="$(printf '{"prompt":"/log"}' | env PATH="$TEST_TMP/no-awk" "$BASH" "$HOOK" 2>"$TEST_TMP/no-awk.err")"; rc=$?
+assert_eq 0 "$rc" 'no awk: exit 0'
+assert_empty "$out" 'no awk: silent stdout'
+assert_contains "$(cat "$TEST_TMP/no-awk.err")" 'no awk' 'no awk: stderr says so'
+
+# A prompt without /log is dismissed before any parser or awk is looked for.
+out="$(printf '{"prompt":"do A then B"}' | env PATH="$TEST_TMP/no-parser" "$BASH" "$HOOK" 2>&1)"
+assert_empty "$out" 'no /log, no parser: nothing on stdout or stderr'
+
+# A large prompt without /log returns quickly.
+big="$(head -c 3000000 /dev/zero | tr '\0' 'a')"
+start=$SECONDS
+out="$(printf '{"prompt":"%s"}' "$big" | bash "$HOOK" 2>&1)"
+assert_empty "$out" 'a 3 MB prompt without /log: silent'
+[ $((SECONDS - start)) -le 3 ] && ok 'a 3 MB prompt without /log: within 3 s' \
+  || nope 'a 3 MB prompt without /log: within 3 s' "took $((SECONDS - start)) s"
 
 only_path "$TEST_TMP/no-parser" awk
 out="$(printf '{"prompt":"/log"}' | env PATH="$TEST_TMP/no-parser" "$BASH" "$HOOK" 2>"$TEST_TMP/no-parser.err")"; rc=$?
@@ -143,7 +219,11 @@ section 'It is registered and executable'
 registered="$(jq -r '.hooks.UserPromptSubmit[].hooks[].command' "$REPO_ROOT/hooks/hooks.json" 2>/dev/null)"
 assert_contains "$registered" 'hooks/log-command.sh' 'hooks.json registers it under UserPromptSubmit'
 
-mode="$(git -C "$REPO_ROOT" ls-files -s hooks/log-command.sh | cut -d' ' -f1)"
-assert_eq 100755 "$mode" 'git tracks hooks/log-command.sh as executable (100755)'
+[ -x "$HOOK" ] && ok 'hooks/log-command.sh is executable on disk' \
+  || nope 'hooks/log-command.sh is executable on disk' "$(ls -l "$HOOK")"
+if git -C "$REPO_ROOT" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+  mode="$(git -C "$REPO_ROOT" ls-files -s hooks/log-command.sh | cut -d' ' -f1)"
+  assert_eq 100755 "$mode" 'git tracks hooks/log-command.sh as executable (100755)'
+fi
 
 finish
