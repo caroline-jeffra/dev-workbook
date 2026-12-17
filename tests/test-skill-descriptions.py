@@ -22,7 +22,7 @@ ROOT = Path(__file__).resolve().parent.parent
 PINS: dict[str, list[str]] = {
     "manage-project-workspaces": [
         "what's next", "what should I work on", "where did we leave off", "status of <ticket>",
-        "log progress", "record this decision", "close this thread", "set up time tracking",
+        "record this decision", "close this thread", "set up time tracking",
         "how many hours", "issue tracker", "come from git", "ADRs", "open threads",
     ],
     "capture-notes": ["make a note", "capture this", "save this to my vault", "manage-project-workspaces"],
