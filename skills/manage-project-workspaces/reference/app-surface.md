@@ -23,7 +23,7 @@ The Claude desktop app reads this through the `guide` tool, called with no argum
 ## Which skill text to follow
 
 - **What's next, where we left off, status** → `manage-project-workspaces/SKILL.md`, then `manage-project-workspaces/reference/read.md`.
-- **Log progress or close out** → `manage-project-workspaces/reference/closeout.md`, then the files it names (`writing-notes.md` first).
+- **`/log` (log the session)** → `manage-project-workspaces/reference/closeout.md`, then the files it names (`writing-notes.md` first).
 - **Capture a note** → `capture-notes/SKILL.md`.
 
 ## What the app can't do
