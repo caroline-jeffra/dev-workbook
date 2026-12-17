@@ -1,6 +1,6 @@
 # Writing to the workspace
 
-Applies to every write — the `/log` close-out, recording a decision or thread. If the workspace or a vault-level file is missing, read [scaffold.md](scaffold.md) first.
+Applies to every write — the `/log-work` close-out, recording a decision or thread. If the workspace or a vault-level file is missing, read [scaffold.md](scaffold.md) first.
 
 Read [writing-notes.md](writing-notes.md) before writing: current state versus history, writing style and length budgets, links, and the frontmatter you write. Then read only the structure.md sections the write needs, each with `sed -n '/^## <Heading>/,/^## /p' "<skill dir>/reference/structure.md"` (`<skill dir>` is this skill's base directory) rather than reading the whole file:
 
@@ -25,12 +25,12 @@ The rest of the contract is in [structure.md](structure.md). Read the template f
 
 Progress logging is **not** continuous. Do not append ProgressLog entries, Decisions, thread updates, or TasksArchive rows mid-session as work happens — that noise interrupts the actual coding work. Write to the vault only on one of these two triggers:
 
-- **The user types `/log`** — alone or inside a longer prompt. The `log` skill runs the whole close-out below at `/log`'s position in the message, covering the work up to that point.
+- **The user types `/log-work`** — alone or inside a longer prompt. The `log-work` skill runs the whole close-out below at `/log-work`'s position in the message, covering the work up to that point.
 - **The user asks for one specific write** — "record this decision" or "close this thread" — which makes that one write and no close-out.
 
-"log progress", "update the vault", "wrap up" and "close out the session" no longer trigger a write: say that `/log` does it, and write nothing.
+"log progress", "update the vault", "wrap up" and "close out the session" no longer trigger a write: say that `/log-work` does it, and write nothing.
 
-When `/log` fires, do the whole write in one pass. If the context line said `match=basename`, the workspace was found only by repo name and another checkout holds its indexed path: **confirm `workspace` with the user before the first write**, pass it to `closeout` as `--workspace <workspace>`, and on a no write nothing and treat the repo as `unmatched`. A topic workspace the user named is always passed as `--workspace`. Then, in this order: rewrite each touched ticket's `**Status:**` and `**Next:**` and `## Next up`, update threads (closing any that finished), playbooks, decisions and `TimeTracking.md` as needed, then make **one `dev-workbook closeout` call, last**, for the day's log, its ProgressLog line and the day's [[TasksArchive]] row. The JSON goes on stdin through a quoted heredoc; add `--commit` when `sync=self`:
+When `/log-work` fires, do the whole write in one pass. If the context line said `match=basename`, the workspace was found only by repo name and another checkout holds its indexed path: **confirm `workspace` with the user before the first write**, pass it to `closeout` as `--workspace <workspace>`, and on a no write nothing and treat the repo as `unmatched`. A topic workspace the user named is always passed as `--workspace`. Then, in this order: rewrite each touched ticket's `**Status:**` and `**Next:**` and `## Next up`, update threads (closing any that finished), playbooks, decisions and `TimeTracking.md` as needed, then make **one `dev-workbook closeout` call, last**, for the day's log, its ProgressLog line and the day's [[TasksArchive]] row. The JSON goes on stdin through a quoted heredoc; add `--commit` when `sync=self`:
 
 ```
 dev-workbook closeout [--commit] <<'DEVWB_CLOSEOUT_JSON'
@@ -45,7 +45,7 @@ DEVWB_CLOSEOUT_JSON
 
 ## Step 4 — Write back (on trigger only)
 
-This step runs only when one of the triggers in "When to log progress" above fires — `/log`, or the one specific write the user asked for. It is not something to do as work happens.
+This step runs only when one of the triggers in "When to log progress" above fires — `/log-work`, or the one specific write the user asked for. It is not something to do as work happens.
 
 Golden rule: **never overwrite existing content.** Read the file, then append or edit in place. Create a file (with its header) only if it is absent. Keep each write incremental.
 

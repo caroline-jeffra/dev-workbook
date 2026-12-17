@@ -33,7 +33,7 @@ PINS: dict[str, list[str]] = {
     ],
     "condense-vault": ["condense the vault", "clean up the vault", "run the vault cleanup", "SessionStart"],
     "ingest-project-docs": ["starting to track a repo", "ingest this project", "bootstrap the workspace"],
-    "log": ["/log", "longer prompt"],
+    "log-work": ["/log-work", "longer prompt"],
 }
 
 # The vault is platform agnostic: descriptions never name a markdown viewer.

@@ -168,9 +168,9 @@ Once the file exists, every close-out updates it	reference/time-tracking.md
 Progress logging is **not** continuous	reference/closeout.md
 **The user explicitly asks**	reference/closeout.md	replaced
 **The user says to close out the session**	reference/closeout.md	replaced
-**The user types `/log`**	reference/closeout.md	new
+**The user types `/log-work`**	reference/closeout.md	new
 **The user asks for one specific write**	reference/closeout.md	new
-no longer trigger a write: say that `/log` does it, and write nothing	reference/closeout.md	new
+no longer trigger a write: say that `/log-work` does it, and write nothing	reference/closeout.md	new
 do the whole write in one pass	reference/closeout.md
 Reading the vault is unrestricted	SKILL.md
 Keep each write incremental	reference/closeout.md

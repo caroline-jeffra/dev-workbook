@@ -55,7 +55,7 @@ def manifest(version: str, description: str) -> dict:
         "display_name": "dev-workbook",
         "version": version,
         "description": description,
-        "long_description": "Read status, log a session when you type /log, and capture notes in your "
+        "long_description": "Read status, log a session when you type /log-work, and capture notes in your "
                             "dev-workbook vault from Claude Desktop. The vault is pulled before work and committed and "
                             "pushed after writes. The vault path comes from ~/.config/dev-workbook/vault.",
         "author": {"name": "caroline-jeffra"},
