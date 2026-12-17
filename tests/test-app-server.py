@@ -101,10 +101,10 @@ check("tools" in init["capabilities"] and "guide" in init.get("instructions", ""
 tools = {t["name"]: t for t in r[1]["result"]["tools"]}
 check("guide" in tools and all(t["description"] and t["inputSchema"]["type"] == "object" for t in tools.values()),
       "tools/list describes every tool with an object schema", str(list(tools)))
-check("/log" in init.get("instructions", "") and "log progress" not in init.get("instructions", ""),
-      "its instructions log a session only on /log", init.get("instructions", ""))
-check("/log" in tools["closeout"]["description"] and "log progress" not in tools["closeout"]["description"],
-      "the closeout tool is called only on /log", tools["closeout"]["description"])
+check("/log-work" in init.get("instructions", "") and "log progress" not in init.get("instructions", ""),
+      "its instructions log a session only on /log-work", init.get("instructions", ""))
+check("/log-work" in tools["closeout"]["description"] and "log progress" not in tools["closeout"]["description"],
+      "the closeout tool is called only on /log-work", tools["closeout"]["description"])
 check(r[2]["result"] == {}, "ping answers")
 check(r[3]["error"]["code"] == -32601, "an unknown method is a JSON-RPC error", str(r[3]))
 check(r[4]["result"]["isError"] is True and "no_such_tool" in text(r[4]), "an unknown tool is a tool error")

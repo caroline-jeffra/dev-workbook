@@ -52,7 +52,7 @@ INSTRUCTIONS = (
     "dev-workbook keeps the user's development work in a markdown vault: a workspace per repo "
     "(Overview with Next up, a dated log, tickets, threads, decisions) plus notes. Use these tools "
     "when the user asks what's next, where they left off, or to capture a note, and log or close out "
-    "a session only when the user types /log. Before the first read or write, call `guide` with no "
+    "a session only when the user types /log-work. Before the first read or write, call `guide` with no "
     "arguments: it says which skill text to follow and how each step maps onto these tools. Never "
     "run git: syncing the vault is automatic."
 )
@@ -930,7 +930,7 @@ TOOLS: dict[str, tuple[Tool, str, dict, list[str]]] = {
                  "Close out a session in one call: writes the day's log, its "
                  "ProgressLog line and the TasksArchive row, merging into anything already written for "
                  "that date. Call it last, after rewriting the touched tickets' Status/Next, Overview's "
-                 "Next up and threads with write_note. Only when the user types /log.",
+                 "Next up and threads with write_note. Only when the user types /log-work.",
                  {"workspace": {"type": "string", "description": "'Projects/<Name>', from list_workspaces."},
                   "request": REQUEST_SCHEMA},
                  ["workspace", "request"]),

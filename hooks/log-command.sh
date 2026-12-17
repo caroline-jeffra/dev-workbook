@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
-# UserPromptSubmit hook: when the prompt holds `/log` as a word of its own, anywhere in it, tell
-# the agent to run the log skill. Claude Code expands a slash command only at the very start of a
-# prompt, so a `/log` in the middle ("do A, then /log, then B") is plain text unless this points
+# UserPromptSubmit hook: when the prompt holds `/log-work` as a word of its own, anywhere in it, tell
+# the agent to run the log-work skill. Claude Code expands a slash command only at the very start of a
+# prompt, so a `/log-work` in the middle ("do A, then /log-work, then B") is plain text unless this points
 # it out. Plain stdout is added to the model's context by UserPromptSubmit.
 #
-# `/log` matches only with a non-word, non-path character on each side, and not a backtick:
-# `/var/log`, `/login`, `/logs`, `a/log`, `key=/log` and `/log` in backticks are silent, and so
-# is a fenced code block (stripped before matching). Matching is byte-wise (LC_ALL=C), so a
-# non-ASCII letter beside `/log` counts as a separator on every machine. The prompt is read with
+# `/log-work` matches only with a non-word, non-path character on each side, and not a backtick:
+# a bare `/log`, `/var/log`, `/log-works`, `a/log-work`, `key=/log-work` and `/log-work` in
+# backticks are silent, and so is a fenced code block (stripped before matching). Matching is byte-wise (LC_ALL=C), so a
+# non-ASCII letter beside `/log-work` counts as a separator on every machine. The prompt is read with
 # jq, falling back to python3 or python 3; with none of them, or no awk, one line goes to stderr
 # (shown only in Claude Code's debug output) and the hook exits 0.
 #
@@ -19,11 +19,11 @@ export LC_ALL=C
 # The builtin read, not cat: nothing outside bash is needed before the parser check.
 input=""
 IFS= read -r -d '' input || true
-# Cheap exit for the common case, before any parsing: a JSON string holding `/log` holds `log`
-# whether or not the slash is escaped (`\/log`).
+# Cheap exit for the common case, before any parsing: a JSON string holding `/log-work` holds `log-work`
+# whether or not the slash is escaped (`\/log-work`).
 case "$input" in *log*) ;; *) exit 0 ;; esac
 
-missing() { printf 'dev-workbook log-command: %s on PATH; /log is not detected\n' "$1" >&2; exit 0; }
+missing() { printf 'dev-workbook log-command: %s on PATH; /log-work is not detected\n' "$1" >&2; exit 0; }
 
 prompt=""
 if command -v jq >/dev/null 2>&1; then
@@ -48,7 +48,7 @@ if isinstance(p, dict) and isinstance(p.get("prompt"), str):
     sys.stdout.buffer.write(p["prompt"].encode("utf-8", "surrogatepass"))
 ' 2>/dev/null)" || exit 0
 fi
-case "$prompt" in *'/log'*) ;; *) exit 0 ;; esac
+case "$prompt" in *'/log-work'*) ;; *) exit 0 ;; esac
 
 command -v awk >/dev/null 2>&1 || missing 'no awk'
 
@@ -79,12 +79,12 @@ prompt="$(printf '%s\n' "$prompt" | awk '
 
 # Before: start of prompt or a char that is not a word, path, `=` or backtick character. After:
 # the end, or a char that is not a word, path, dash or backtick character; a dot ends it only when
-# no word or path follows ("/log." yes, "/log.txt" and "/log./x" no).
+# no word or path follows ("/log-work." yes, "/log-work.txt" and "/log-work./x" no).
 before='(^|[^[:alnum:]_/.`~=-])'
 after='($|[^[:alnum:]_/.`~-]|\.($|[^[:alnum:]_/.~-]))'
-re="${before}/log${after}"
+re="${before}/log-work${after}"
 [[ $prompt =~ $re ]] || exit 0
 
 printf '%s\n' \
-  "The prompt contains /log as a word of its own. Run the dev-workbook:log skill (the log skill) at that point in the message: cover the work done up to /log, not what comes after it, and carry on with the rest of the message when it is done. Do not run it when the user is only talking about the /log command itself, and do not run it a second time if the skill is already loaded for this /log."
+  "The prompt contains /log-work as a word of its own. Run the dev-workbook:log-work skill at that point in the message: cover the work done up to /log-work, not what comes after it, and carry on with the rest of the message when it is done. Do not run it when the user is only talking about the /log-work command itself, and do not run it a second time if the skill is already loaded for this /log-work."
 exit 0
