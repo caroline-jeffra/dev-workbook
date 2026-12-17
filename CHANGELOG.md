@@ -14,6 +14,8 @@ are minor.
 
 ## [Unreleased]
 
+## [4.0.0] — 2026-12-17
+
 ### Changed
 
 - **Breaking: logging a session is now `/log-work`, and only `/log-work`.** "log progress", "update the vault", "wrap up" and "close out the session" no longer write anything; the agent says that `/log-work` does it. "record this decision" and "close this thread" still make their one specific write. The `manage-project-workspaces` description and the desktop app's instructions and `closeout` tool say the same, and the skill-description byte budget rises from 2,000 to 2,100 for the sixth skill.
