@@ -267,7 +267,8 @@ first, body, _ = run(v, stranger, "--workspace", "Projects/Alpha", code_root=COD
 check(first["workspace"] == "Projects/Alpha" and first["error"] == "-" and part(body, "Next up"), "--workspace reads the named workspace",
       str(first))
 for bad, label in (("Projects/../Alpha", "../"), ("Alpha", "a path outside Projects/"), ("Resources/Alpha", "another folder"),
-                   ("Projects/Nope", "a missing folder"), ("Projects/Al`id`", "shell syntax"), ("Projects/", "an empty name")):
+                   ("Projects/Nope", "a missing folder"), ("Projects/Al`id`", "shell syntax"), ("Projects/", "an empty name"),
+                   ("Projects/Alpha/", "a trailing slash")):
     first, body, _ = run(v, alpha, "--workspace", bad, code_root=CODE)
     check(first["error"] != "-" and body == [], f"--workspace rejects {label}", str(first))
 first, body, _ = run(unstructured, alpha, "--workspace", "Projects/Alpha", code_root=CODE)

@@ -31,7 +31,7 @@ $DEVWB_VAULT/Contributions/<project>.md
 ```
 
 - `<project>` is the workspace folder name from `Projects/WorkspaceIndex.md` — so `Contributions/Harbor.md`
-  pairs with `Projects/Harbor/`. Matching names keep `[[wikilinks]]` resolving in both directions.
+  pairs with `Projects/Harbor/` (or `Projects/<Group>/Harbor/`). Matching names keep `[[wikilinks]]` resolving in both directions.
 - Create `Contributions/` if it is missing. Do **not** nest by year, employer, or status — one flat
   folder, one file per project, updated in place over the project's whole life.
 - Never create a second file for the same project (no `Harbor 2026.md`, no `Harbor Q3.md`). A new
@@ -251,7 +251,7 @@ contract; reviewed the frontend" is more accurate than either marker alone.
 
 ### Step 4 — Read the vault workspace for domain context
 
-Read `Projects/<project>/` — `Overview.md`, the progress log, decisions/ADRs, and open threads
+Read the workspace the index names, `Projects/<project>/` or `Projects/<Group>/<project>/` — `Overview.md`, the progress log, decisions/ADRs, and open threads
 (structured workspaces use indexes and one-note-per-fact; see `manage-project-workspaces`). This is
 where the *why* lives: what the software is for, what the commercial or operational stakes are, and
 which decisions were contested. Git shows what changed; the workspace shows what it was worth.
@@ -260,7 +260,7 @@ which decisions were contested. Git shows what changed; the workspace shows what
 a prompt (see `manage-project-workspaces`). Collect them, with their dates, before Step 7:
 
 ```bash
-grep -H '^- \*\*Case study:\*\*' "$DEVWB_VAULT/Projects/<project>/Log/"*.md
+grep -H '^- \*\*Case study:\*\*' "$DEVWB_VAULT/Projects/<project>/Log/"*.md   # with its group folder, if it has one
 ```
 
 These are the flags most worth having: they were written while the disagreement, mistake or

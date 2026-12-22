@@ -18,11 +18,11 @@
                                                  that current-state notes still link to, never one
                                                  with uncommitted changes (links from unmanaged
                                                  folders are not checked; history notes don't block)
-    dev-workbook scan [--vault P] [--workspace Projects/<Name>]
+    dev-workbook scan [--vault P] [--workspace Projects/[<Group>/]<Name>]
                                                  check topic workspaces' health and print one JSON
                                                  object: lint findings, WorkspaceIndex rows against
                                                  folders, stale generated indexes (read-only)
-    dev-workbook split [--vault P] --workspace Projects/<Name>
+    dev-workbook split [--vault P] --workspace Projects/[<Group>/]<Name>
                                                  find groups of notes in a topic workspace that link
                                                  mostly to each other and could be split off into a
                                                  workspace of their own; prints one JSON object
@@ -31,11 +31,11 @@
     dev-workbook context [--vault P] [--repo PATH]
                                                  print one key=value line: vault, code root, which
                                                  workspace this repo maps to, consent, sync mode
-    dev-workbook brief [--vault P] [--repo PATH] [--workspace Projects/<Name>]
+    dev-workbook brief [--vault P] [--repo PATH] [--workspace Projects/[<Group>/]<Name>]
                                                  print what a read of the workspace needs: current
                                                  focus, next up, open threads, recent progress,
                                                  the latest log and how current it is (read-only)
-    dev-workbook closeout [--vault P] [--repo PATH] [--workspace Projects/<Name>] [--commit] [--dry-run]
+    dev-workbook closeout [--vault P] [--repo PATH] [--workspace Projects/[<Group>/]<Name>] [--commit] [--dry-run]
                                                  write the day's log, ProgressLog line and
                                                  TasksArchive row from JSON on stdin; with --commit
                                                  (sync=self) also commit and push the vault

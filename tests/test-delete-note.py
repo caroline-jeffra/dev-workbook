@@ -115,6 +115,19 @@ try:
     check("D  Resources/Spent.md" in st and not (v / "Resources/Spent.md").exists(),
           "the note is gone and its deletion is staged", st)
 
+    # A workspace in a group folder: its log and progress log are history too, its other notes are not.
+    v = build(tmp / "grouped", commit=False)
+    write(v / "Projects/Work/Beta/.vault-config.json", "{}")
+    write(v / "Projects/Work/Beta/Log/2026-10-01.md", "- touched [[Spent]]\n")
+    write(v / "Projects/Work/Beta/ProgressLog.md", "- [[Spent]]\n")
+    write(v / "Projects/Work/Beta/Notes/N.md", "See [[a]].\n")
+    git(v, "add", "-A")
+    git(v, "commit", "-qm", "seed")
+    _title, history = dn.delete(v, "Resources/Spent.md")
+    check({"Projects/Work/Beta/Log/2026-10-01.md", "Projects/Work/Beta/ProgressLog.md"} <= set(history),
+          "a grouped workspace's logs are history referrers too", str(history))
+    refused(v, "Resources/a.md", "a note a grouped workspace's note links to", "Projects/Work/Beta/Notes/N.md")
+
     section("Dry run")
     v = build(tmp / "dry")
     before = state(v)
