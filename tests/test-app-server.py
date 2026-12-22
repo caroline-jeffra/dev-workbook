@@ -678,6 +678,27 @@ check(r[3]["result"]["isError"] and r[4]["result"]["isError"],
       "its name without the group, and the group alone, are refused", text(r[3]) + text(r[4]))
 check(not r[5]["result"]["isError"], "find_splits takes a grouped topic workspace", text(r[5])[:400])
 
+# The Overview rule holds one level down, and only there: a note that happens to be called Overview
+# inside a flat workspace's subfolder is an ordinary note.
+(grouped / "Notes").mkdir()
+(grouped / "Notes" / "Oven.md").write_text("# Oven\n")
+(v / "Projects" / "Alpha" / "Notes").mkdir()
+(v / "Projects" / "Alpha" / "Notes" / "Overview.md").write_text("# Notes overview\n")
+r = session([INIT, call(1, "rename_note", path="Projects/Home/Kitchen/Overview.md",
+                        new_path="Projects/Home/Kitchen/Notes/Gone.md"),
+             call(2, "rename_note", path="Projects/Home/Kitchen/Notes/Oven.md",
+                  new_path="Projects/Home/Kitchen/Notes/OvenRepair.md", dry_run=True),
+             call(3, "rename_note", path="Projects/Alpha/Notes/Overview.md",
+                  new_path="Projects/Alpha/Notes/Summary.md", dry_run=True),
+             call(4, "rename_note", path="Projects/Home/Kitchen/Notes/Oven.md",
+                  new_path="Projects/Home/Nope/Notes/Oven.md", dry_run=True)], env=vault_env(v))
+check(r[1]["result"]["isError"] and "never renamed" in text(r[1]) and (grouped / "Overview.md").is_file(),
+      "a grouped workspace's Overview is never renamed", text(r[1]))
+check(not r[2]["result"]["isError"], "its other notes are", text(r[2]))
+check(not r[3]["result"]["isError"], "a flat workspace's Notes/Overview.md is still an ordinary note", text(r[3]))
+check(r[4]["result"]["isError"] and "not an existing workspace" in text(r[4]),
+      "a rename into a group's missing workspace is refused", text(r[4]))
+
 section("find_splits")
 v = make_vault("splits")
 (v / "Projects" / "WorkspaceIndex.md").write_text(

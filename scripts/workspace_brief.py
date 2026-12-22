@@ -154,7 +154,7 @@ def freshness(out: dict[str, str]) -> None:
 def check_workspace(vault: Path, arg: str) -> str:
     """`Projects/<name>` (or `Projects/<group>/<name>`) if it is a structured workspace inside the
     vault; ValueError otherwise."""
-    name = arg[len("Projects/"):].rstrip("/") if arg.startswith("Projects/") else ""
+    name = arg[len("Projects/"):] if arg.startswith("Projects/") else ""
     if not name or not wc.paths.safe_workspace_name(name):
         raise ValueError("--workspace must be Projects/<name> or Projects/<group>/<name>")
     target = vault_spool.inside(vault, f"Projects/{name}")

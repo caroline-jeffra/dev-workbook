@@ -215,14 +215,15 @@ class Matcher:
         return any(rewrite_supersession(text, form, "\0", re.IGNORECASE) != text for form in self.forms)
 
 
-def is_history(rel: Path) -> bool:
+def is_history(rel: Path, vault: Path) -> bool:
     """Notes that record what happened rather than what is true now: a link from one to a deleted
     note is left pointing at it, not a reason to keep the note."""
     parts = [p.casefold() for p in rel.parts]
     if parts[0] in ("archived", ) or parts == ["tasksarchive.md"]:
         return True
-    return parts[0] == "projects" and len(parts) >= 3 and (
-        parts[2] == "log" or (len(parts) == 3 and parts[2] == "progresslog.md"))
+    ws = workspace_of(rel, vault)
+    inside = parts[len(ws.parts) if ws else 2:]     # the path within the workspace, flat or grouped
+    return parts[0] == "projects" and bool(inside) and (inside[0] == "log" or inside == ["progresslog.md"])
 
 
 def referrers(vault: Path, old: str, conservative: bool = True) -> tuple[list[str], list[str]]:
@@ -243,7 +244,7 @@ def referrers(vault: Path, old: str, conservative: bool = True) -> tuple[list[st
         in_ws = m.in_workspace(r)
         if m.links_in(text, in_ws, conservative) or (
                 m.supersession_applies(in_ws, conservative) and m.supersedes_in(text)):
-            (history if is_history(r) else blocking).append(r.as_posix())
+            (history if is_history(r, vault) else blocking).append(r.as_posix())
     return sorted(blocking), sorted(history)
 
 

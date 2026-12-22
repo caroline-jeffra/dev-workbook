@@ -423,10 +423,11 @@ def workspace_exists(v: Path, name: str) -> bool:
         return False
 
 
-def rename_source_check(src: str) -> None:
+def rename_source_check(v: Path, src: str) -> None:
     """The rules rename_note applies to the note being renamed; ToolError if it may not be."""
     sparts = PurePosixPath(src).parts
-    if len(sparts) == 3 and sparts[0].casefold() == "projects" and sparts[2].casefold() == "overview.md":
+    if sparts[0].casefold() == "projects" and sparts[-1].casefold() == "overview.md" and (
+            len(sparts) == 3 or (len(sparts) == 4 and (v / src).with_name(".vault-config.json").is_file())):
         raise ToolError(f"{quote(src)} is a workspace's Overview: it is never renamed")
     if len(sparts) == 1:
         raise ToolError(f"{quote(src)} is a vault root file: root files are never renamed "
@@ -438,7 +439,7 @@ def rename_note(args: dict) -> dict:
     old, new = write_target(v, args.get("path")), write_target(v, args.get("new_path"))
     (src, _), (dst, _) = old, new
     sparts, dparts = PurePosixPath(src).parts, PurePosixPath(dst).parts
-    rename_source_check(src)
+    rename_source_check(v, src)
     if len(dparts) == 1:
         raise ToolError(f"{quote(dst)} is a vault root file: root files are never renamed "
                         "or created by a rename")
@@ -564,7 +565,7 @@ def fix_hint(v: Path, f: dict, vault_problem: str | None = None) -> str:
                 return (f"{ONLY_AGENT}: {quote(path)} is not under Resources/, so the app cannot delete it")
             return (f"delete_note: delete {path} (dry_run first), if the user agrees; delete_note refuses a "
                     "note with uncommitted changes or one other notes still link to, and says why")
-        no = refusal(lambda: rename_source_check(path))
+        no = refusal(lambda: rename_source_check(v, path))
         return f"{ONLY_AGENT}: {no}" if no else f"rename_note: rename {path} (dry_run first), if the user agrees"
     if code == "topic-row-missing-folder":
         return ("either the folder or the row is wrong; ask the user which. A missing Overview.md: write_note can "
